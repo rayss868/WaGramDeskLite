@@ -116,6 +116,7 @@ func Run() int {
 		return 0
 	}
 	setAutostart(gProfileID, true)
+	initAppIdentity()
 
 	if !webView2RuntimeInstalled() {
 		showErrorDialog("WebView2 Runtime not found.\n\nPlease install Microsoft Edge WebView2 Runtime from:\nhttps://developer.microsoft.com/microsoft-edge/webview2/")
