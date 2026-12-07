@@ -13,11 +13,13 @@ const accountOverlayScript = `
 		'.btn { position: fixed; left: 12px; bottom: 14px; width: 38px; height: 38px;',
 		'  border-radius: 50%; background: #202c33; color: #e9edef; border: 1px solid #2a3942;',
 		'  cursor: pointer; font: 600 14px system-ui, sans-serif; display: flex;',
-		'  align-items: center; justify-content: center; opacity: .7; box-sizing: border-box; }',
+		'  align-items: center; justify-content: center; opacity: .7; box-sizing: border-box;',
+		'  pointer-events: auto !important; }',
 		'.btn:hover { opacity: 1; background: #2a3942; }',
 		'.panel { position: fixed; left: 12px; bottom: 60px; width: 258px; background: #233138;',
 		'  border: 1px solid #2a3942; border-radius: 10px; padding: 6px; color: #e9edef;',
-		'  font: 400 13px system-ui, sans-serif; box-shadow: 0 8px 28px rgba(0,0,0,.45); }',
+		'  font: 400 13px system-ui, sans-serif; box-shadow: 0 8px 28px rgba(0,0,0,.45);',
+		'  pointer-events: auto !important; }',
 		'.hdr { padding: 8px 10px 6px; font-size: 11px; letter-spacing: .08em;',
 		'  text-transform: uppercase; color: #8696a0; }',
 		'.row { display: flex; align-items: center; gap: 8px; padding: 8px 10px;',
@@ -153,7 +155,8 @@ const accountOverlayScript = `
 		var pin = {
 			display: 'block', position: 'fixed', left: '0', top: '0',
 			width: '0', height: '0', margin: '0', padding: '0', border: '0',
-			visibility: 'visible', opacity: '1', 'z-index': '2147483000'
+			visibility: 'visible', opacity: '1', 'pointer-events': 'auto',
+			'z-index': '2147483647'
 		};
 		Object.keys(pin).forEach(function (k) {
 			host.style.setProperty(k, pin[k], 'important');
@@ -176,7 +179,9 @@ const accountOverlayScript = `
 		return window.wagramAccountsState().then(function (s) {
 			state = s;
 			render();
-		}).catch(function () {});
+		}).catch(function () {
+			render();
+		});
 	}
 
 	function el(tag, cls, text) {
@@ -252,7 +257,7 @@ const accountOverlayScript = `
 		btn.addEventListener('click', function (ev) {
 			ev.stopPropagation();
 			open = !open;
-			if (open) { mode = 'list'; refresh(); } else { render(); }
+			if (open) { mode = 'list'; render(); refresh(); } else { render(); }
 		});
 		root.appendChild(btn);
 		anchorButton();
