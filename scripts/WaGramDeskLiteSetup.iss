@@ -35,8 +35,11 @@ Type: files; Name: "{autoprograms}\WaGramDeskLite.lnk"
 Type: files; Name: "{autodesktop}\WaGramDeskLite.lnk"
 
 [Icons]
-Name: "{autoprograms}\WhatsApp"; Filename: "{app}\WaGramDeskLite.exe"; IconFilename: "{app}\icon.ico"; WorkingDir: "{app}"
-Name: "{autodesktop}\WhatsApp"; Filename: "{app}\WaGramDeskLite.exe"; IconFilename: "{app}\icon.ico"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\WhatsApp"; Filename: "{app}\WaGramDeskLite.exe"; IconFilename: "{app}\icon.ico"; WorkingDir: "{app}"; AppUserModelID: "WaGramDeskLite.Desktop"
+Name: "{autodesktop}\WhatsApp"; Filename: "{app}\WaGramDeskLite.exe"; IconFilename: "{app}\icon.ico"; WorkingDir: "{app}"; AppUserModelID: "WaGramDeskLite.Desktop"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\WaGramDeskLite.Desktop"; Flags: uninsdeletekey
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"
