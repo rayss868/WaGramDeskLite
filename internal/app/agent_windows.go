@@ -395,6 +395,15 @@ const agentScript = `
 	// first and fall back to the older hooks. Take whichever selector yields
 	// the most rows rather than the first that matches anything.
 	function messageRows() {
+		if (isTG()) {
+			var lists = qa('#MiddleColumn .MessageList');
+			for (var t = 0; t < lists.length; t++) {
+				if (!lists[t].closest('.Transition_slide-inactive, .Transition_slide-from')) {
+					return Array.prototype.slice.call(lists[t].querySelectorAll('.Message'));
+				}
+			}
+			return [];
+		}
 		var sels = [
 			'[data-pre-plain-text]',
 			'div.message-in, div.message-out',
@@ -437,6 +446,7 @@ const agentScript = `
 	// sent, tail-in for one we received. Walk up from the text node until an
 	// ancestor owns a tail, which is the message row.
 	function rowOutgoing(el) {
+		if (isTG()) { return el.classList.contains('own'); }
 		var node = el;
 		for (var i = 0; i < 12 && node; i++) {
 			var out = node.querySelectorAll ? node.querySelectorAll('[data-icon="tail-out"]').length : 0;
@@ -450,6 +460,7 @@ const agentScript = `
 	// The bubble's own timestamp is embedded in data-pre-plain-text as
 	// "[14:37, 10/5/2026] sender: "; fall back to the meta node.
 	function rowTime(el) {
+		if (isTG()) { return txt(el.querySelector('.message-time')); }
 		var ptt = el.getAttribute ? (el.getAttribute('data-pre-plain-text') || '') : '';
 		var m = ptt.match(/^\[(\d{1,2}:\d{2})/);
 		if (m) { return m[1]; }
@@ -457,9 +468,41 @@ const agentScript = `
 		return txt(meta);
 	}
 
+	function rowBody(r) {
+		if (isTG()) { return r.querySelector('.text-content'); }
+		return r.querySelector('.selectable-text') || r.querySelector('[data-testid="msg-text"]') || r.querySelector('.text-content');
+	}
+
+	function rowText(r) {
+		var body = rowBody(r);
+		if (!isTG()) { return txt(body || r); }
+		if (!body) { return ''; }
+		// Telegram renders clock/read indicators and reactions inside the body.
+		var copy = body.cloneNode(true);
+		var controls = copy.querySelectorAll('.MessageMeta, .Reactions, .text-loading, button');
+		for (var i = 0; i < controls.length; i++) { controls[i].remove(); }
+		var breaks = copy.querySelectorAll('br');
+		for (var j = 0; j < breaks.length; j++) { breaks[j].replaceWith(document.createTextNode('\n')); }
+		var images = copy.querySelectorAll('img[alt]');
+		for (var k = 0; k < images.length; k++) { images[k].replaceWith(document.createTextNode(images[k].alt)); }
+		function content(el) {
+			var text = '';
+			for (var node = el.firstChild; node; node = node.nextSibling) {
+				if (node.nodeType === 3) { text += node.nodeValue; }
+				else if (node.nodeType === 1) {
+					var block = /^(DIV|P|PRE|BLOCKQUOTE|LI|UL|OL|H[1-6])$/.test(node.tagName);
+					if (block && text && !/\n$/.test(text)) { text += '\n'; }
+					text += content(node);
+					if (block && node.nextSibling && !/\n$/.test(text)) { text += '\n'; }
+				}
+			}
+			return text;
+		}
+		return content(copy);
+	}
+
 	function msgSig(r) {
-		var body = r.querySelector('.selectable-text') || r.querySelector('[data-testid="msg-text"]') || r.querySelector('.text-content');
-		return txt(body) + '\u0001' + rowTime(r);
+		return (isTG() ? rowText(r) : txt(rowBody(r))) + '\u0001' + rowTime(r);
 	}
 
 	function collectMessages(rows, limit) {
@@ -467,8 +510,7 @@ const agentScript = `
 		var start = Math.max(0, rows.length - limit);
 		for (var i = start; i < rows.length; i++) {
 			var r = rows[i];
-			var body = r.querySelector('.selectable-text') || r.querySelector('[data-testid="msg-text"]') || r.querySelector('.text-content');
-			out.push({ text: txt(body || r), time: rowTime(r), outgoing: rowOutgoing(r) });
+			out.push({ text: rowText(r), time: rowTime(r), outgoing: rowOutgoing(r) });
 		}
 		return out;
 	}

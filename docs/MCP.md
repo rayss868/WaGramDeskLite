@@ -88,10 +88,18 @@ cat "$APPDATA/WaGramDeskLite/mcp.json"
 open, and `send_message` needs one open too. `app_status` reports `ready: true`
 only once the composer is present, which is the signal that a conversation is
 open. `open_chat` matches the name case-insensitively, with a substring fallback.
+
 When the name is not in the rendered list (WhatsApp virtualizes the list, so
 rows below the fold are absent from the DOM), `open_chat` types the name into
 the left-pane search box and returns `{"opened":false,"searched":true}`; call it
 again after a moment and the filtered row opens.
+
+Telegram Web A reads use the open message list's bubble, time and direction
+markers. Text preserves line breaks and emoji while excluding embedded clock,
+read-status and reaction controls. Media-only bubbles may have empty text;
+attachment retrieval and complete-history coverage are not implied.
+The `time` field retains the displayed label, including localized edit/date
+markers when present; it is not a normalized creation timestamp.
 
 To read or reply to a chat that is not the one currently open, call `open_chat`
 first, then `read_messages` or `send_message`. There is no server-initiated
