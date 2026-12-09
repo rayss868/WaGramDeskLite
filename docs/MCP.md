@@ -101,6 +101,24 @@ attachment retrieval and complete-history coverage are not implied.
 The `time` field retains the displayed label, including localized edit/date
 markers when present; it is not a normalized creation timestamp.
 
+WhatsApp reads use one bubble per row within the open conversation. Text keeps
+line breaks, indentation and separate body parts; quoted previews and UI labels
+are excluded. When available, `sender`, `date` and `raw_metadata` retain the
+visible WhatsApp attribution and date label. Dates are not converted to ISO or
+assigned a timezone. A recognized WhatsApp quote is returned separately as
+`reply: {sender, text, preview: true}`; this is only the rendered preview.
+Both services include `links: [{text, href}]` for HTTP(S) links in the body,
+including destinations hidden behind a short label, without visiting them.
+
+`outgoing` is `null` when a WhatsApp bubble has no unambiguous direction marker.
+Such messages are excluded from both direction counts, and `should_reply` is
+`null` when the last message has unknown direction. Bubbles without recognized
+body text return an empty `text`, rather than a sticker/deletion/control label
+as an authored statement. JSON exports preserve these additional fields; TXT
+and HTML remain text views. These reads describe rendered DOM content and do
+not expand collapsed messages, identify every message type, retrieve full
+quoted originals or guarantee complete history.
+
 To read or reply to a chat that is not the one currently open, call `open_chat`
 first, then `read_messages` or `send_message`. There is no server-initiated
 event stream: an agent detects incoming messages by polling `list_chats` (each
