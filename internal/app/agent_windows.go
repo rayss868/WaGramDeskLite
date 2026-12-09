@@ -113,11 +113,11 @@ const agentScript = `
 	// any stray variation selectors left behind by emoji in the name.
 	function stripUnread(s) {
 		s = (s || '').trim();
-		var m = s.match(/^\d+\s+unread\s+messages?\s*(.*)$/i);
+		var m = s.match(/^[\d,]+\s+unread\s+messages?\s*(.*)$/i);
 		if (!m) { return s; }
 		return m[1]
-			.replace(/(?:\s*ic-[a-z0-9-]*)+\s*\d*$/i, '')
-			.replace(/\s+\d+$/, '')
+			.replace(/(?:\s*ic-[a-z0-9-]*)+\s*[\d,]*$/i, '')
+			.replace(/\s+[\d,]+$/, '')
 			.replace(/^[\s\uFE0E\uFE0F]+/, '')
 			.replace(/[\s\uFE0E\uFE0F]+$/, '');
 	}
@@ -390,24 +390,30 @@ const agentScript = `
 		return { opened: false, name: (args && args.name) || '' };
 	};
 
-	// WhatsApp's current build drops the message-in/message-out classes and
-	// marks each text bubble with data-pre-plain-text instead, so try that
-	// first and fall back to the older hooks. Take whichever selector yields
-	// the most rows rather than the first that matches anything.
+	// Prefer one container per bubble in the open conversation, including
+	// bubbles without text. Older WhatsApp builds use the fallback hooks.
 	function messageRows() {
-		var sels = [
-			'[data-pre-plain-text]',
-			'div.message-in, div.message-out',
-			'[data-testid="msg-container"]',
-			'.MessageList .message',
-			'.bubbles .message'
-		];
-		var best = [];
-		for (var i = 0; i < sels.length; i++) {
-			var els = qa(sels[i]);
-			if (els.length > best.length) { best = els; }
+		if (isTG()) {
+			var lists = qa('#MiddleColumn .MessageList');
+			for (var t = 0; t < lists.length; t++) {
+				if (!lists[t].closest('.Transition_slide-inactive, .Transition_slide-from')) {
+					return Array.prototype.slice.call(lists[t].querySelectorAll('.Message'));
+				}
+			}
+			return [];
 		}
-		return best;
+		var root = q('#main');
+		if (!root) { return []; }
+		var sels = ['[data-testid^="conv-msg-"]', '.message-in, .message-out', '[data-testid="msg-container"]', '[data-pre-plain-text]'];
+		for (var i = 0; i < sels.length; i++) {
+			var rows = Array.prototype.slice.call(root.querySelectorAll(sels[i]));
+			if (rows.length) {
+				return rows.filter(function (row) {
+					return !row.parentElement.closest(sels[i]) && !row.closest('[data-testid="quoted-message"]');
+				});
+			}
+		}
+		return [];
 	}
 
 	function isScrollable(el) {
@@ -433,33 +439,93 @@ const agentScript = `
 		return scrollableWithin(q('#main'));
 	}
 
-	// Direction is marked by the bubble tail icon: tail-out for a message we
-	// sent, tail-in for one we received. Walk up from the text node until an
-	// ancestor owns a tail, which is the message row.
+	// Direction must come from this bubble, never a shared ancestor.
 	function rowOutgoing(el) {
-		var node = el;
-		for (var i = 0; i < 12 && node; i++) {
-			var out = node.querySelectorAll ? node.querySelectorAll('[data-icon="tail-out"]').length : 0;
-			var inn = node.querySelectorAll ? node.querySelectorAll('[data-icon="tail-in"]').length : 0;
-			if (out + inn > 0) { return out >= inn; }
-			node = node.parentElement;
+		if (isTG()) { return el.classList.contains('own'); }
+		var out = el.classList.contains('message-out'), inn = el.classList.contains('message-in');
+		var tails = el.querySelectorAll('[data-icon="tail-out"], [data-icon="tail-in"]');
+		for (var i = 0; i < tails.length; i++) {
+			if (tails[i].closest('[data-testid="quoted-message"]')) { continue; }
+			if (tails[i].getAttribute('data-icon') === 'tail-out') { out = true; } else { inn = true; }
 		}
-		return false;
+		return out === inn ? null : out;
 	}
 
-	// The bubble's own timestamp is embedded in data-pre-plain-text as
-	// "[14:37, 10/5/2026] sender: "; fall back to the meta node.
+	function rowMetadata(el) {
+		if (el.matches('[data-pre-plain-text]')) { return el.getAttribute('data-pre-plain-text') || ''; }
+		var nodes = el.querySelectorAll('[data-pre-plain-text]');
+		for (var i = 0; i < nodes.length; i++) {
+			if (!nodes[i].closest('[data-testid="quoted-message"]')) { return nodes[i].getAttribute('data-pre-plain-text') || ''; }
+		}
+		return '';
+	}
+
+	// Keep the displayed clock, including AM/PM, without guessing its timezone.
 	function rowTime(el) {
-		var ptt = el.getAttribute ? (el.getAttribute('data-pre-plain-text') || '') : '';
-		var m = ptt.match(/^\[(\d{1,2}:\d{2})/);
-		if (m) { return m[1]; }
+		if (isTG()) { return txt(el.querySelector('.message-time')); }
+		var m = rowMetadata(el).match(/^\[([^,]+),/);
+		if (m) { return m[1].trim(); }
 		var meta = el.querySelector('[data-testid="msg-meta"]') || el.querySelector('.meta') || el.querySelector('.time');
 		return txt(meta);
 	}
 
+	function rowBodies(r) {
+		var selector = isTG() ? '.text-content' : '.selectable-text, [data-testid="msg-text"], .text-content';
+		return Array.prototype.slice.call(r.querySelectorAll(selector)).filter(function (body) {
+			return !body.closest('[data-testid="quoted-message"], .EmbeddedMessage') && !body.parentElement.closest(selector);
+		});
+	}
+
+	function rowBody(r) {
+		return rowBodies(r)[0] || null;
+	}
+
+	function bodyText(body) {
+		if (!body) { return ''; }
+		// Clock/read indicators, quoted previews and reactions are not body text.
+		var copy = body.cloneNode(true);
+		var controls = copy.querySelectorAll('.MessageMeta, .Reactions, .text-loading, button, [data-testid="msg-meta"], [data-testid="quoted-message"], .EmbeddedMessage');
+		for (var i = 0; i < controls.length; i++) { controls[i].remove(); }
+		var breaks = copy.querySelectorAll('br');
+		for (var j = 0; j < breaks.length; j++) { breaks[j].replaceWith(document.createTextNode('\n')); }
+		var images = copy.querySelectorAll('img[alt]');
+		for (var k = 0; k < images.length; k++) { images[k].replaceWith(document.createTextNode(images[k].alt)); }
+		function content(el) {
+			var text = '';
+			for (var node = el.firstChild; node; node = node.nextSibling) {
+				if (node.nodeType === 3) { text += node.nodeValue; }
+				else if (node.nodeType === 1) {
+					var block = /^(DIV|P|PRE|BLOCKQUOTE|LI|UL|OL|H[1-6])$/.test(node.tagName);
+					if (block && text && !/\n$/.test(text)) { text += '\n'; }
+					text += content(node);
+					if (block && node.nextSibling && !/\n$/.test(text)) { text += '\n'; }
+				}
+			}
+			return text;
+		}
+		return content(copy);
+	}
+
+	function rowText(r) {
+		return rowBodies(r).map(bodyText).join('\n');
+	}
+
+	function bodyLinks(bodies) {
+		var links = [];
+		for (var i = 0; i < bodies.length; i++) {
+			var anchors = bodies[i].querySelectorAll('a[href]');
+			for (var j = 0; j < anchors.length; j++) {
+				var a = anchors[j];
+				if (/^https?:/i.test(a.href) && !a.closest('[data-testid="quoted-message"], .EmbeddedMessage, .MessageMeta, .Reactions, .text-loading, button')) {
+					links.push({ text: bodyText(a), href: a.href });
+				}
+			}
+		}
+		return links;
+	}
+
 	function msgSig(r) {
-		var body = r.querySelector('.selectable-text') || r.querySelector('[data-testid="msg-text"]') || r.querySelector('.text-content');
-		return txt(body) + '\u0001' + rowTime(r);
+		return (isTG() ? rowText(r) : txt(rowBody(r))) + '\u0001' + rowTime(r);
 	}
 
 	function collectMessages(rows, limit) {
@@ -467,15 +533,25 @@ const agentScript = `
 		var start = Math.max(0, rows.length - limit);
 		for (var i = start; i < rows.length; i++) {
 			var r = rows[i];
-			var body = r.querySelector('.selectable-text') || r.querySelector('[data-testid="msg-text"]') || r.querySelector('.text-content');
-			out.push({ text: txt(body || r), time: rowTime(r), outgoing: rowOutgoing(r) });
+			var message = { text: rowText(r), time: rowTime(r), outgoing: rowOutgoing(r) };
+			var raw = isTG() ? '' : rowMetadata(r);
+			var metadata = raw.match(/^\[([^,]+),\s*([^\]]+)\]\s*(.*):\s*$/);
+			if (raw) { message.raw_metadata = raw; }
+			if (metadata) { message.date = metadata[2].trim(); message.sender = metadata[3]; }
+			var quote = r.querySelector('[data-testid="quoted-message"]');
+			if (quote) {
+				var quotedBody = quote.querySelector('.selectable-text, [data-testid="msg-text"]');
+				message.reply = { sender: txt(quote.querySelector('[data-testid="author"]')), text: bodyText(quotedBody), preview: true };
+			}
+			var links = bodyLinks(rowBodies(r));
+			if (links.length) { message.links = links; }
+			out.push(message);
 		}
 		return out;
 	}
 
-	// WhatsApp does not expose a chat's JID in the DOM: there is no data-id
-	// anywhere in this build, and window.Store is not reachable. The phone
-	// number is only present as visible text. For an unsaved contact the chat
+	// WhatsApp's bubble data-id is not a chat JID, and window.Store is not
+	// reachable. The phone number is only present as visible text. For an unsaved contact the chat
 	// title is the raw number; for a saved contact it lives in the Contact
 	// info drawer, which we must open, read and close.
 	//
@@ -612,7 +688,7 @@ const agentScript = `
 			msgs = msgs || [];
 			var incoming = 0, outgoing = 0;
 			for (var i = 0; i < msgs.length; i++) {
-				if (msgs[i].outgoing) { outgoing++; } else { incoming++; }
+				if (msgs[i].outgoing === true) { outgoing++; } else if (msgs[i].outgoing === false) { incoming++; }
 			}
 			var last = msgs.length ? msgs[msgs.length - 1] : null;
 			return {
@@ -621,7 +697,7 @@ const agentScript = `
 				incoming_count: incoming,
 				outgoing_count: outgoing,
 				last_message: last,
-				should_reply: !!(last && !last.outgoing),
+				should_reply: last && last.outgoing === null ? null : !!(last && last.outgoing === false),
 				messages: msgs
 			};
 		}
