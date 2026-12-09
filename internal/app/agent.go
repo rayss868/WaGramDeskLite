@@ -402,7 +402,7 @@ const agentScript = `
 		if (matches.length === 1) {
 			var row = matches[0], target = chatName(row);
 			var sameName = currentChat().name.toLowerCase() === target.toLowerCase();
-			fireClick(row.closest('[role="button"]') || row);
+			fireClick(row.querySelector('.ListItem-button') || row.closest('[role="button"]') || row);
 			return new Promise(function (resolve) {
 				var started = Date.now();
 				function check() {
