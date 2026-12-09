@@ -301,18 +301,42 @@ const agentScript = `
 		};
 	};
 
-	AGENT.list_chats = function () {
-		var rows = all([
+	function chatRows() {
+		return all([
 			'#pane-side div[data-id]',
 			'[data-testid="cell-frame-container"]',
 			'#pane-side [role="listitem"]',
 			'.chat-list .ListItem',
 			'a.chat-item'
 		]);
+	}
+
+	function chatName(row) {
+		var el = row.querySelector('[data-testid="cell-frame-title"]') || row.querySelector('span[title]') || row.querySelector('.fullName') || row.querySelector('.title') || row.querySelector('.user-title');
+		return stripUnread(txt(el));
+	}
+
+	function chatTitle() {
+		if (isTG()) { return q('.MiddleHeader [data-testid="chat-header-info"] .fullName') || q('.MiddleHeader .title'); }
+		return q('[data-testid="conversation-info-header-chat-title"]');
+	}
+
+	// A missing selection marker is unknown. Never match "inactive" as "active".
+	function chatActive(row, headerName) {
+		var marker = row.hasAttribute('aria-selected') ? row : row.closest('[role="row"][aria-selected], [role="listitem"][aria-selected]');
+		var selected = marker ? marker.getAttribute('aria-selected') : null;
+		if (selected === 'false') { return false; }
+		var active = selected === 'true' || /(^|\s)(active|selected)(\s|$)/.test('' + row.className);
+		if (!active || !headerName || chatName(row).toLowerCase() !== headerName.toLowerCase()) { return null; }
+		return true;
+	}
+
+	AGENT.list_chats = function () {
+		var rows = chatRows();
+		var headerName = currentChat().name;
 		var out = [];
 		for (var i = 0; i < rows.length && i < 200; i++) {
 			var r = rows[i];
-			var nameEl = r.querySelector('[data-testid="cell-frame-title"]') || r.querySelector('span[title]') || r.querySelector('.title') || r.querySelector('.user-title');
 			var prevEl = r.querySelector('[data-testid="cell-frame-secondary"]') || r.querySelector('.preview') || r.querySelector('.last-message');
 			var unreadEl = r.querySelector('[data-testid="icon-unread-count"]') || r.querySelector('.unread') || r.querySelector('.badge');
 			var idAttr = r.getAttribute('data-id');
@@ -325,7 +349,7 @@ const agentScript = `
 				if (idNode) { idAttr = idNode.getAttribute('data-id'); }
 			}
 			var av = r.querySelector('img');
-			var name = stripUnread(txt(nameEl));
+			var name = chatName(r);
 			out.push({
 				name: name,
 				preview: previewText(prevEl),
@@ -333,7 +357,7 @@ const agentScript = `
 				id: idAttr || '',
 				phone: phoneFromText(name),
 				avatar: av ? av.getAttribute('data-plain-text') || av.src || '' : '',
-				active: r.getAttribute('aria-selected') === 'true' || ('' + r.className).indexOf('active') !== -1
+				active: chatActive(r, headerName)
 			});
 		}
 		return { chats: out };
@@ -359,35 +383,52 @@ const agentScript = `
 		return { chats: out };
 	};
 
-	// Open a conversation by name so the tools that act on the open
-	// conversation (read_messages, send_message) can target it. Matching is
-	// case-insensitive and falls back to a substring hit.
+	// Prefer a unique exact name, then a unique substring in the rendered list.
+	// A dispatched click is not success until the target conversation mounts.
 	AGENT.open_chat = function (args) {
 		var want = (args && args.name) ? String(args.name).trim().toLowerCase() : '';
 		if (!want) { throw new Error('name required'); }
-		var rows = all([
-			'[data-testid="cell-frame-container"]',
-			'#pane-side [role="listitem"]',
-			'.chat-list .ListItem',
-			'a.chat-item'
-		]);
-		for (var i = 0; i < rows.length && i < 200; i++) {
-			var r = rows[i];
-			var nameEl = r.querySelector('[data-testid="cell-frame-title"]') || r.querySelector('span[title]') || r.querySelector('.title') || r.querySelector('.user-title');
-			var name = stripUnread(txt(nameEl));
-			if (name.toLowerCase() === want || name.toLowerCase().indexOf(want) !== -1) {
-				fireClick(r.closest('[role="button"]') || r);
-				return { opened: true, name: name };
-			}
+		var rows = chatRows(), exact = [], partial = [];
+		for (var i = 0; i < rows.length; i++) {
+			var name = chatName(rows[i]).toLowerCase();
+			if (name === want) { exact.push(rows[i]); }
+			else if (name.indexOf(want) !== -1) { partial.push(rows[i]); }
 		}
-		// Not visible: type it into the search box so the row renders, then
-		// the caller retries open_chat once the list has filtered.
+		var matches = exact.length ? exact : partial;
+		if (matches.length > 1) {
+			return { opened: false, reason: 'ambiguous', candidates: matches.map(function (row) { return { name: chatName(row) }; }) };
+		}
+		if (matches.length === 1) {
+			var row = matches[0], target = chatName(row);
+			var sameName = currentChat().name.toLowerCase() === target.toLowerCase();
+			fireClick(row.closest('[role="button"]') || row);
+			return new Promise(function (resolve) {
+				var started = Date.now();
+				function check() {
+					var chat = currentChat();
+					var mounted = isTG() ? !!q('#editable-message-text[contenteditable="true"], .MessageList') : AGENT.chat_open().open || !!q('[data-testid="conversation-panel-messages"]');
+					var matched = mounted && chat.name.toLowerCase() === target.toLowerCase();
+					var selected = row.isConnected ? chatActive(row, chat.name) : null;
+					if (matched && selected !== false && (!sameName || selected === true)) {
+						resolve({ opened: true, name: chat.name });
+						return;
+					}
+					if (Date.now() - started >= 2000) {
+						resolve({ opened: false, name: target, reason: matched && selected === null ? 'identity_unverified' : 'timed_out' });
+						return;
+					}
+					setTimeout(check, 100);
+				}
+				check();
+			});
+		}
+		// Preserve the existing two-step search flow for virtualized-away rows.
 		var box = searchBox();
 		if (box) {
 			setBoxText(box, args.name);
 			return { opened: false, searched: true, name: args.name };
 		}
-		return { opened: false, name: (args && args.name) || '' };
+		return { opened: false, name: args.name, reason: 'not_found' };
 	};
 
 	// WhatsApp's current build drops the message-in/message-out classes and
@@ -488,69 +529,57 @@ const agentScript = `
 		return d.length >= 8 ? d : '';
 	}
 
-	// Read the currently open Contact info drawer: whether it is a group, and
-	// the individual contact's phone number. A group drawer lists member
-	// numbers an individual already has, so a group never yields a phone.
+	// Read only a recognized group/contact drawer. Its absence is not evidence
+	// that this is an individual contact, and member numbers are not its phone.
 	function drawerInfo() {
 		var drawer = q('[data-testid="chat-info-drawer"]');
-		if (!drawer) { return { open: false, group: false, phone: '' }; }
-		var group = !!drawer.querySelector('[data-testid="group-info-header"]');
-		var phone = '';
-		if (!group) {
-			var els = drawer.querySelectorAll('*');
-			for (var i = 0; i < els.length; i++) {
-				if (els[i].childElementCount > 0) { continue; }
-				var p = phoneFromText((els[i].textContent || '').trim());
-				if (p) { phone = p; break; }
-			}
+		if (!drawer) { return { group: null, phone: '' }; }
+		if (drawer.querySelector('[data-testid="group-info-header"]')) { return { group: true, phone: '' }; }
+		if (!drawer.querySelector('[data-testid="contact-info-header"]')) { return { group: null, phone: '' }; }
+		var els = drawer.querySelectorAll('*');
+		for (var i = 0; i < els.length; i++) {
+			if (els[i].childElementCount > 0) { continue; }
+			var phone = phoneFromText((els[i].textContent || '').trim());
+			if (phone) { return { group: false, phone: phone }; }
 		}
-		return { open: true, group: group, phone: phone };
+		return { group: false, phone: '' };
 	}
 
-	// Identify the open conversation from the header title. An unsaved
-	// contact's title is the raw number, so is_saved starts false (tentative);
-	// a saved contact's title is a name, and the Contact info drawer then
-	// confirms it (and rules out a group).
 	function currentChat() {
-		var titleEl = q('[data-testid="conversation-info-header-chat-title"]');
-		var name = titleEl ? txt(titleEl) : '';
-		return { name: name, phone: phoneFromText(name), is_saved: false, is_group: false };
+		return { name: txt(chatTitle()), phone: '', is_saved: null, is_group: null };
 	}
 
-	// name -> {phone, is_group, is_saved} once the drawer has been read, so a
-	// repeat read of the same chat does not reopen the drawer.
-	var chatInfoCache = {};
-
-	// Resolve the open chat with its phone number, saved flag and group flag,
-	// then call cb(chat). Number from the title for an unsaved contact;
-	// otherwise the Contact info drawer is opened, read and closed (once per
-	// chat). is_saved is only asserted once the drawer confirms a non-group.
+	// Display names are not unique, so do not cache contact information by name.
+	// Poll a drawer we opened without closing one the user already had open.
 	function chatWithPhone(cb) {
-		var chat = currentChat();
-		if (!chat.name) { cb(chat); return; }
-		if (chat.phone) { cb(chat); return; }
-		var cached = chatInfoCache[chat.name];
-		if (cached) {
-			chat.phone = cached.phone;
-			chat.is_group = cached.is_group;
-			chat.is_saved = cached.is_saved;
-			cb(chat);
-			return;
+		var chat = currentChat(), title = chatTitle();
+		if (!chat.name || isTG()) { cb(chat); return; }
+		var existing = q('[data-testid="chat-info-drawer"]'), owned = null;
+		if (!existing) {
+			var hdr = q('[data-testid="conversation-info-header"]') || q('#main header');
+			var btn = hdr ? (hdr.closest('[role="button"]') || hdr.querySelector('[role="button"]') || hdr) : null;
+			if (!btn) { cb(chat); return; }
+			try { btn.click(); } catch (e) { cb(chat); return; }
 		}
-		var hdr = q('[data-testid="conversation-info-header"]') || q('#main header');
-		var btn = hdr ? (hdr.closest('[role="button"]') || hdr.querySelector('[role="button"]') || hdr) : null;
-		if (!btn) { cb(chat); return; }
-		try { btn.click(); } catch (e) {}
-		setTimeout(function () {
+		var started = Date.now();
+		function check() {
+			if (chatTitle() !== title || currentChat().name !== chat.name) { cb(chat); return; }
+			var drawer = q('[data-testid="chat-info-drawer"]');
+			if (!existing && !owned && drawer) { owned = drawer; }
 			var info = drawerInfo();
-			var closer = info.open ? (q('[data-testid="chat-info-drawer"]') || document).querySelector('[aria-label="Close"]') : null;
-			if (closer) { try { closer.click(); } catch (e) {} }
-			chat.is_group = info.group;
-			chat.is_saved = info.open && !info.group;
-			chat.phone = info.phone;
-			chatInfoCache[chat.name] = { phone: chat.phone, is_group: chat.is_group, is_saved: chat.is_saved };
+			if ((info.group === null || (info.group === false && !info.phone)) && Date.now() - started < 1500) { setTimeout(check, 100); return; }
+			if (info.group !== null) {
+				chat.is_group = info.group;
+				chat.is_saved = info.group || /^\+?[\d\s()\-]+$/.test(chat.name) ? false : null;
+				chat.phone = info.phone;
+			}
+			if (owned && drawer === owned) {
+				var closer = owned.querySelector('[aria-label="Close"]');
+				if (closer) { try { closer.click(); } catch (e) {} }
+			}
 			cb(chat);
-		}, 750);
+		}
+		check();
 	}
 
 	// Read the open conversation. WhatsApp keeps only a window of message rows

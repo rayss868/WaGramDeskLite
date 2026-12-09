@@ -87,11 +87,32 @@ cat "$APPDATA/WaGramDeskLite/mcp.json"
 `read_messages` and `export_chat` return an empty list when no conversation is
 open, and `send_message` needs one open too. `app_status` reports `ready: true`
 only once the composer is present, which is the signal that a conversation is
-open. `open_chat` matches the name case-insensitively, with a substring fallback.
+open. `open_chat` matches names case-insensitively, preferring a unique exact
+match over substring matches in the rendered list. Multiple exact or partial
+matches return `{"opened":false,"reason":"ambiguous","candidates":[...]}`
+without selecting a row. A unique match returns `opened: true` only after its
+header and conversation panel mount; a failed or unsettled click returns
+`opened: false` with `reason: "timed_out"` after two seconds.
+If the header already has the target name but no selection marker ties it to
+the requested row, the result is `opened: false` with
+`reason: "identity_unverified"`; an unchanged same-name header is insufficient.
 When the name is not in the rendered list (WhatsApp virtualizes the list, so
 rows below the fold are absent from the DOM), `open_chat` types the name into
 the left-pane search box and returns `{"opened":false,"searched":true}`; call it
 again after a moment and the filtered row opens.
+
+`list_chats.active` is `true` only for a precise selection marker consistent
+with the mounted header, `false` for an explicit unselected marker, and `null`
+when selection cannot be established. Contact metadata also preserves unknown
+values: `chat.is_group` and `chat.is_saved` can be `null`, and an unverified
+`chat.phone` stays empty. A missing or unrecognized info drawer is not proof that a
+conversation is an individual contact. Reads retry contact-info resolution
+instead of caching failures or reusing information across same-named chats.
+
+Names are not unique platform identifiers. Matching and ambiguity checks cover
+the rendered rows only; a matching header does not establish a permanent chat
+ID. Do not treat a name or avatar as one. Telegram contact/group metadata stays
+unknown when the page does not expose a supported source for it.
 
 To read or reply to a chat that is not the one currently open, call `open_chat`
 first, then `read_messages` or `send_message`. There is no server-initiated
