@@ -296,13 +296,16 @@ const agentScript = `
 	function conversationElements() {
 		var root = isTG() ? q('#MiddleColumn') : q('#main');
 		var header = isTG() ? q('.MiddleHeader [data-testid="chat-header-info"] .fullName') || q('.MiddleHeader .title') : q('[data-testid="conversation-info-header-chat-title"]');
-		var input = root && root.querySelector(isTG() ? '[data-testid="message-input"][contenteditable="true"]' : 'footer [contenteditable="true"]');
+		var input = root && root.querySelector(isTG() ? '[data-testid="message-input"], #editable-message-text' : 'footer [contenteditable="true"]');
 		return { root: root, header: header, input: input };
+	}
+	function attachmentPreview() {
+		return q('[data-testid="attachment-send"], #editable-message-text-modal, [data-testid="media-caption-input"], div[aria-label="Add a caption"]');
 	}
 
 	// This token binds a mounted conversation within this page, not a permanent
 	// chat ID. Title changes invalidate it even if the user navigates back.
-	function conversationContext() {
+	function conversationContext(allowAttachment) {
 		function changed(records) {
 			for (var i = 0; i < records.length; i++) {
 				var record = records[i];
@@ -336,6 +339,11 @@ const agentScript = `
 			for (var ancestor = header.parentNode; ancestor; ancestor = ancestor.parentNode) {
 				contextObserver.observe(ancestor, { childList: true });
 			}
+		}
+		// New approval snapshots require an editable main composer without a preview.
+		// An owned upload retains its bound context while its preview disables it.
+		if (!allowAttachment && ((!elements.input.isContentEditable && elements.input.getAttribute('contenteditable') !== 'true') || attachmentPreview())) {
+			return { version: 1, open: false, name: '', phone: '', context_id: '' };
 		}
 		return { version: 1, open: true, name: name, phone: phoneFromText(name), context_id: contextNonce + ':' + contextSequence };
 	}
@@ -900,7 +908,8 @@ const agentScript = `
 			return { status: 'not_submitted', error: 'exact open recipient could not be verified' };
 		}
 		if (!context.open || (args.context_id && args.context_id !== context.context_id)) { return { status: 'not_submitted', error: 'conversation context changed after approval' }; }
-		if (boxText(input) || q('[data-testid="attachment-send"], [data-testid="media-caption-input"], div[aria-label="Add a caption"]')) {
+		if (!input.isContentEditable && input.getAttribute('contenteditable') !== 'true') { return { status: 'not_submitted', error: 'conversation composer is not editable' }; }
+		if (boxText(input) || attachmentPreview()) {
 			return { status: 'not_submitted', error: 'finish the existing draft or attachment first' };
 		}
 		if (!args.deadline || !isFinite(args.deadline) || Date.now() >= args.deadline) {
@@ -911,7 +920,7 @@ const agentScript = `
 		var events = ['pointerdown', 'keydown', 'paste', 'drop', 'change'];
 		for (var i = 0; i < events.length; i++) { document.addEventListener(events[i], cancel, true); }
 		function verify() {
-			return !cancelled && conversationContext().context_id === context.context_id && Date.now() < args.deadline && location.href === href && root.isConnected && header.isConnected && txt(header).toLowerCase() === recipient.trim().toLowerCase();
+			return !cancelled && conversationContext(true).context_id === context.context_id && Date.now() < args.deadline && location.href === href && root.isConnected && header.isConnected && txt(header).toLowerCase() === recipient.trim().toLowerCase();
 		}
 		function finish(value) {
 			for (var i = 0; i < events.length; i++) { document.removeEventListener(events[i], cancel, true); }
@@ -998,7 +1007,11 @@ const agentScript = `
 			return null;
 		}
 		function menuItem(label) {
-			if (isTG()) { return q('.AttachMenu [data-testid="attach-' + (wantDoc ? 'document' : 'media') + '"]'); }
+			if (isTG()) {
+				var marked = q('.AttachMenu [data-testid="attach-' + (wantDoc ? 'document' : 'media') + '"]');
+				var icon = q('.AttachMenu .MenuItem .icon-' + (wantDoc ? 'document' : 'media'));
+				return marked || (icon && icon.closest('.MenuItem'));
+			}
 			// Match only the attach-menu items, by their aria-label (the DOM
 			// probe confirmed they carry aria-label "Document" / "Photos &
 			// videos"). A textContent fallback matched document message bubbles
@@ -1033,7 +1046,13 @@ const agentScript = `
 			})();
 		}
 		function attachmentSendButton() {
-			return isTG() ? q('[data-testid="attachment-send"]') : first([
+			if (isTG()) {
+				var marked = q('[data-testid="attachment-send"]');
+				var captionBox = q('#editable-message-text-modal');
+				var modal = captionBox && captionBox.closest('.Modal[role="dialog"]');
+				return marked || (modal && modal.querySelector('button .icon-new-send'));
+			}
+			return first([
 				'button[aria-label="Send 1 selected"]',
 				'[role="button"][aria-label="Send 1 selected"]',
 				'span[data-icon="wds-ic-send-filled"]'
@@ -1058,7 +1077,7 @@ const agentScript = `
 					return;
 				}
 				if (caption && !capDone && !capBusy) {
-					var capBox = first(['[data-testid="caption-input"]', 'div[aria-label="Add a caption"]', '[data-testid="media-caption-input"]', 'div[role="textbox"][aria-label*="caption"]']);
+					var capBox = first(['[data-testid="caption-input"]', '#editable-message-text-modal', 'div[aria-label="Add a caption"]', '[data-testid="media-caption-input"]', 'div[role="textbox"][aria-label*="caption"]']);
 					if (capBox && (!verify || ((capBox.isContentEditable || capBox.getAttribute('contenteditable') === 'true') && capBox.getAttribute('aria-disabled') !== 'true'))) {
 						capBusy = true;
 						try {
@@ -1086,7 +1105,7 @@ const agentScript = `
 					// Do not send mid-typing, and let the preview settle first.
 					if (!capBusy && !clicked && !btn.disabled && Date.now() - seenAt >= sendDelay) {
 						if (verify) {
-							var captionBox = isTG() ? q('[data-testid="caption-input"]') : first(['div[aria-label="Add a caption"]', '[data-testid="media-caption-input"]', 'div[role="textbox"][aria-label*="caption"]']);
+							var captionBox = isTG() ? first(['[data-testid="caption-input"]', '#editable-message-text-modal']) : first(['div[aria-label="Add a caption"]', '[data-testid="media-caption-input"]', 'div[role="textbox"][aria-label*="caption"]']);
 							var captionText = captionBox ? boxText(captionBox, true) : '';
 							// Empty contenteditable placeholders can contribute line breaks to innerText.
 							if (caption === '' && captionBox && !captionBox.textContent && /^[\r\n]*$/.test(captionText)) { captionText = ''; }

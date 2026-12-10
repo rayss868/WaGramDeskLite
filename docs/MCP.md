@@ -117,6 +117,10 @@ The context token is specific to this page and mounted conversation; it is not
 a permanent chat identifier. Removing the mounted header or its ancestors,
 changing its title (including away and back), page reload, or a changed URL at
 the next snapshot invalidates it. It does not identify contacts across mounts.
+An attachment dialog can temporarily disable the mounted conversation editor.
+Approval snapshots report `open:false` while that editor is disabled or an
+attachment preview is open. An upload already in progress retains its bound
+context; `send_attachment` requires an editable composer before starting.
 
 Clients can record this context before approval, require the same exact name
 and context afterward, and pass `context_id` to `send_attachment`. A stale token
