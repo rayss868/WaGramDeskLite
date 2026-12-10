@@ -287,9 +287,9 @@ const agentScript = `
 		return boxText(box);
 	}
 
-	function boxText(box) {
+	function boxText(box, exact) {
 		var v = box.value !== undefined ? box.value : (box.innerText || box.textContent || '');
-		return (v || '').trim();
+		return exact ? (v || '') : (v || '').trim();
 	}
 
 	var AGENT = {};
@@ -840,6 +840,39 @@ const agentScript = `
 		});
 	};
 
+	var mediaBusy = false;
+	AGENT.send_attachment = function (args) {
+		if (mediaBusy) { return { status: 'not_submitted', error: 'another attachment is in progress' }; }
+		var root = isTG() ? q('#MiddleColumn') : q('#main');
+		var header = isTG() ? q('.MiddleHeader [data-testid="chat-header-info"] .fullName') || q('.MiddleHeader .title') : q('[data-testid="conversation-info-header-chat-title"]');
+		var input = root && root.querySelector(isTG() ? '[data-testid="message-input"][contenteditable="true"]' : 'footer [contenteditable="true"]');
+		var href = location.href;
+		var recipient = args && args.recipient;
+		if ((!isWA() && !isTG()) || !root || !header || !input || !recipient || txt(header).toLowerCase() !== recipient.trim().toLowerCase()) {
+			return { status: 'not_submitted', error: 'exact open recipient could not be verified' };
+		}
+		if (boxText(input) || q('[data-testid="attachment-send"], [data-testid="media-caption-input"], div[aria-label="Add a caption"]')) {
+			return { status: 'not_submitted', error: 'finish the existing draft or attachment first' };
+		}
+		if (!args.deadline || !isFinite(args.deadline) || Date.now() >= args.deadline) {
+			return { status: 'not_submitted', error: 'attachment request expired' };
+		}
+		var cancelled = false;
+		function cancel(e) { if (e.isTrusted) { cancelled = true; } }
+		var events = ['pointerdown', 'keydown', 'paste', 'drop', 'change'];
+		for (var i = 0; i < events.length; i++) { document.addEventListener(events[i], cancel, true); }
+		function verify() {
+			return !cancelled && Date.now() < args.deadline && location.href === href && root.isConnected && header.isConnected && txt(header).toLowerCase() === recipient.trim().toLowerCase();
+		}
+		function finish(value) {
+			for (var i = 0; i < events.length; i++) { document.removeEventListener(events[i], cancel, true); }
+			return { status: value.sent === true ? 'submitted' : value.clicked ? 'unknown' : 'not_submitted', file: args.filename, as: args.as, error: value.error || (value.stuck ? 'attachment preview did not finish' : '') };
+		}
+		try {
+			return Promise.resolve(AGENT.send_media({ data: args.data, filename: args.filename, mime: args.mime, caption: args.caption, as: args.as, verify: verify, humanizer: { base: 0, jitter: 0, typing: 0, send: 0 } })).then(finish, function () { return finish({ clicked: true, error: 'attachment outcome unknown; check the chat before a new attempt' }); });
+		} catch (e) { return finish({ clicked: true, error: 'attachment outcome unknown; check the chat before a new attempt' }); }
+	};
+
 	// send_media attaches one file (base64) to the open chat and sends it,
 	// with an optional text caption. Three modes:
 	//   sticker  - WhatsApp keeps a persistent input[accept="image/*"] in the
@@ -852,6 +885,16 @@ const agentScript = `
 	// dialog, so the resulting message type matches the menu choice. Returns a
 	// Promise; the Go bridge unwraps it.
 	AGENT.send_media = function (args) {
+		if (mediaBusy) { return { sent: false, error: 'another attachment is in progress' }; }
+		mediaBusy = true;
+		function done(value) { mediaBusy = false; return value; }
+		try {
+			return Promise.resolve(sendMedia(args)).then(done, function (error) { mediaBusy = false; throw error; });
+		} catch (e) { mediaBusy = false; throw e; }
+	};
+
+	function sendMedia(args) {
+		var verify = args && args.verify;
 		var b64 = (args && args.data) || '';
 		var name = (args && args.filename) || 'upload.bin';
 		var mime = (args && args.mime) || 'application/octet-stream';
@@ -889,12 +932,14 @@ const agentScript = `
 		function jit(ms) { return ms > 0 ? ms + Math.floor(Math.random() * Math.ceil(ms * humJit)) : 0; }
 
 		function injectInto(input) {
+			if (verify && !verify()) { throw new Error('attachment cancelled'); }
 			var dt = new DataTransfer();
 			dt.items.add(file);
 			input.files = dt.files;
 			input.dispatchEvent(new Event('change', { bubbles: true }));
 		}
 		function attachBtn() {
+			if (isTG()) { return q('#MiddleColumn .AttachMenu--button'); }
 			var btns = document.querySelectorAll('footer [role="button"],footer button');
 			for (var i = 0; i < btns.length; i++) {
 				var ic = '', al = (btns[i].getAttribute('aria-label') || '').toLowerCase();
@@ -904,6 +949,7 @@ const agentScript = `
 			return null;
 		}
 		function menuItem(label) {
+			if (isTG()) { return q('.AttachMenu [data-testid="attach-' + (wantDoc ? 'document' : 'media') + '"]'); }
 			// Match only the attach-menu items, by their aria-label (the DOM
 			// probe confirmed they carry aria-label "Document" / "Photos &
 			// videos"). A textContent fallback matched document message bubbles
@@ -950,9 +996,14 @@ const agentScript = `
 			var maxTries = 60 + Math.ceil((sendDelay + typingMs * caption.length) / 500);
 			var timer = setInterval(function () {
 				tries++;
+				if (verify && !verify()) {
+					clearInterval(timer);
+					resolve({ sent: false, clicked: clicked, error: 'attachment cancelled: conversation, user interaction or deadline changed' });
+					return;
+				}
 				if (caption && !capDone && !capBusy) {
-					var capBox = first(['div[aria-label="Add a caption"]', '[data-testid="media-caption-input"]', 'div[role="textbox"][aria-label*="caption"]']);
-					if (capBox) {
+					var capBox = first(['[data-testid="caption-input"]', 'div[aria-label="Add a caption"]', '[data-testid="media-caption-input"]', 'div[role="textbox"][aria-label*="caption"]']);
+					if (capBox && (!verify || ((capBox.isContentEditable || capBox.getAttribute('contenteditable') === 'true') && capBox.getAttribute('aria-disabled') !== 'true'))) {
 						capBusy = true;
 						try {
 							capBox.focus();
@@ -961,12 +1012,12 @@ const agentScript = `
 								typeCaption(capBox, caption, function () { capBusy = false; capDone = true; });
 							} else {
 								document.execCommand('insertText', false, caption);
-								capBusy = false; capDone = true;
+								capBusy = false; capDone = !verify || boxText(capBox, true) === caption;
 							}
-						} catch (eCap) { capBusy = false; capDone = true; }
+						} catch (eCap) { capBusy = false; capDone = !verify; }
 					}
 				}
-				var btn = first([
+				var btn = verify ? (isTG() ? q('[data-testid="attachment-send"]') : q('span[data-icon="wds-ic-send-filled"]')) : first([
 					'[data-testid="send"]',
 					'div[role="button"][aria-label="Send"]',
 					'button[aria-label="Send"]',
@@ -977,7 +1028,13 @@ const agentScript = `
 				if (btn) {
 					if (!seenAt) { seenAt = Date.now(); }
 					// Do not send mid-typing, and let the preview settle first.
-					if (!capBusy && !clicked && Date.now() - seenAt >= sendDelay) {
+					if (!capBusy && !clicked && !btn.disabled && Date.now() - seenAt >= sendDelay) {
+						if (verify) {
+							var captionBox = isTG() ? q('[data-testid="caption-input"]') : first(['div[aria-label="Add a caption"]', '[data-testid="media-caption-input"]', 'div[role="textbox"][aria-label*="caption"]']);
+							var captionText = captionBox ? boxText(captionBox, true) : '';
+							var control = btn.closest('button, [role="button"]') || btn;
+							if (!captionBox || !(captionBox.isContentEditable || captionBox.getAttribute('contenteditable') === 'true') || captionBox.getAttribute('aria-disabled') === 'true' || captionText !== caption || control.disabled || control.getAttribute('aria-disabled') === 'true' || !verify()) { return; }
+						}
 						var sels = ['[data-testid="send"]', 'div[role="button"][aria-label="Send"]', 'button[aria-label="Send"]', 'button[aria-label="Kirim"]', 'span[data-icon="wds-ic-send-filled"]', 'span[data-icon="send"]'];
 						for (var si = 0; si < sels.length; si++) { try { if (document.querySelector(sels[si])) { btnSel = sels[si]; break; } } catch (eSi) {} }
 						var el = btn.closest ? (btn.closest('[role="button"],button') || btn) : btn;
@@ -988,7 +1045,7 @@ const agentScript = `
 				// The media-preview marker alone is not proof of completion (it
 				// is usually absent from the DOM), so also require the media
 				// send button to be gone.
-				var panelGone = !first([
+				var panelGone = verify && isTG() ? !q('[data-testid="attachment-send"]') : !first([
 					'[data-testid="media-preview"]',
 					'[data-testid="preview"]',
 					'div[role="button"][aria-label="Send"]',
@@ -1027,28 +1084,36 @@ const agentScript = `
 			}
 			return origClick.apply(this, arguments);
 		};
-		try { window.showOpenFilePicker = function () { return Promise.resolve([{ getFile: function () { return Promise.resolve(file); } }]); }; } catch (eP) {}
+		try { window.showOpenFilePicker = function () { return Promise.resolve([{ getFile: function () { if (verify && !verify()) { return Promise.reject(new Error('attachment cancelled')); } injected = true; return Promise.resolve(file); } }]); }; } catch (eP) {}
 		return new Promise(function (resolve) {
 			var waited = 0, opened = false;
 			function tryItem() {
+				if (verify && !verify()) {
+					HTMLInputElement.prototype.click = origClick;
+					try { window.showOpenFilePicker = origPicker; } catch (eCancel) {}
+					resolve({ sent: false, error: 'attachment cancelled' });
+					return;
+				}
 				var item = menuItem(label);
 				// Human pause first, then open the menu only when the item is
 				// not already on screen (a second attach click would close it).
 				if (!item && !opened) {
 					opened = true;
-					try { ab.click(); } catch (eA) {}
-					setTimeout(tryItem, jit(itemMs));
+					try { if (isTG()) { fireClick(ab); } else { ab.click(); } } catch (eA) {}
+					setTimeout(tryItem, verify ? 100 : jit(itemMs));
 					return;
 				}
 				// Wait for the menu to mount before clicking: a click on a
 				// not-yet-rendered item silently falls through to the sticker
 				// input, which sends a document as a sticker.
-				if (!item && waited < 8) { waited++; setTimeout(tryItem, jit(itemMs)); return; }
+				if (!item && (verify ? verify() : waited < 8)) { waited++; setTimeout(tryItem, verify ? 100 : jit(itemMs)); return; }
 				var itemHit = item ? (item.getAttribute('aria-label') || item.textContent || '').trim().slice(0, 40) : '';
 				if (item) { try { fireClick(item); } catch (eI) {} }
-				setTimeout(function () {
+				function afterPick() {
+					if (verify && !injected && verify()) { setTimeout(afterPick, 100); return; }
 					try { HTMLInputElement.prototype.click = origClick; } catch (eR1) {}
 					try { window.showOpenFilePicker = origPicker; } catch (eR2) {}
+					if (verify && !injected) { resolve({ sent: false, error: 'file input did not accept the attachment' }); return; }
 					if (!injected) {
 						// The item may not have called input.click(); fall back to
 						// injecting into the input whose accept matches the kind.
@@ -1066,11 +1131,12 @@ const agentScript = `
 						}
 					}
 					pollSend(resolve, (wantDoc ? 'document' : 'media') + ':menu=' + itemHit + ' hits=' + hits.join(',') + ' injected=' + injected + ' waited=' + waited);
-				}, jit(itemMs));
+				}
+				setTimeout(afterPick, verify ? 100 : jit(itemMs));
 			}
 			setTimeout(tryItem, jit(openMs));
 		});
-	};
+	}
 
 	AGENT.export_chat = function (args) {
 		return AGENT.read_messages(args);
