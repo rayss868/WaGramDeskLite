@@ -291,6 +291,12 @@ const agentScript = `
 		var v = box.value !== undefined ? box.value : (box.innerText || box.textContent || '');
 		return exact ? (v || '') : (v || '').trim();
 	}
+	function composerEmpty(box) {
+		if (box.value !== undefined) { return box.value === ''; }
+		return !box.textContent && /^(?:\r?\n)?$/.test(boxText(box, true)) &&
+			!box.querySelector('img, video, audio, canvas, [contenteditable="false"], br + br, p + p, p + div, div + p, div + div');
+	}
+
 
 	var contextNonce = '', contextSequence = 0, contextRoot = null, contextHeader = null, contextHref = '', contextName = '', contextObserver = null;
 	function conversationElements() {
@@ -701,7 +707,7 @@ const agentScript = `
 		}
 		var controls = input.closest('footer, .middle-column-footer');
 		if (!controls || !root.contains(controls)) { return { status: 'not_submitted', error: 'message controls could not be verified' }; }
-		if (!args.text || boxText(input)) { return { status: 'not_submitted', error: 'text is required and the existing draft must be empty' }; }
+		if (!args.text || !composerEmpty(input)) { return { status: 'not_submitted', error: 'text is required and the existing draft must be empty' }; }
 		var cancelled = false, clicked = false;
 		function cancel(e) { if (e.isTrusted) { cancelled = true; } }
 		var events = ['pointerdown', 'keydown', 'paste', 'drop', 'change'];
@@ -722,7 +728,7 @@ const agentScript = `
 				if (!verify() || boxText(input, true) !== args.text) { resolve(finish('text or conversation changed before submission')); return; }
 				try { clicked = clickSend(input, controls); } catch (e) { clicked = true; resolve(finish('text outcome unknown; inspect the chat before another attempt')); return; }
 				setTimeout(function () {
-					resolve(finish(clicked && verify() && boxText(input) === '' ? '' : 'text submission was not confirmed'));
+					resolve(finish(clicked && verify() && composerEmpty(input) ? '' : 'text submission was not confirmed'));
 				}, 150);
 			}, 150);
 		});
@@ -945,7 +951,7 @@ const agentScript = `
 		}
 		if (!context.open || (args.context_id && args.context_id !== context.context_id)) { return { status: 'not_submitted', error: 'conversation context changed after approval' }; }
 		if (!input.isContentEditable && input.getAttribute('contenteditable') !== 'true') { return { status: 'not_submitted', error: 'conversation composer is not editable' }; }
-		if (boxText(input) || attachmentPreview()) {
+		if (!composerEmpty(input) || attachmentPreview()) {
 			return { status: 'not_submitted', error: 'finish the existing draft or attachment first' };
 		}
 		if (!args.deadline || !isFinite(args.deadline) || Date.now() >= args.deadline) {

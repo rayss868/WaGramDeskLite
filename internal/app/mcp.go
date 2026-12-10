@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -52,8 +53,9 @@ type mcpEndpoint struct {
 }
 
 type mcpServer struct {
-	w     webview.WebView
-	token string
+	w       webview.WebView
+	token   string
+	writeMu sync.Mutex
 
 	// pace guards the gap between consecutive /api/send calls so a batch is
 	// spread out over time rather than fired back-to-back.
@@ -161,7 +163,7 @@ func (s *mcpServer) handle(rw http.ResponseWriter, r *http.Request) {
 		writeRPC(rw, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
 		return
 	}
-	resp, notify := s.dispatch(req)
+	resp, notify := s.dispatch(r.Context(), req)
 	if notify {
 		rw.WriteHeader(http.StatusAccepted)
 		return
@@ -480,7 +482,7 @@ func (s *mcpServer) sendByPhone(phone, text, fileB64, fileName, mime, asMode str
 	return out, nil
 }
 
-func (s *mcpServer) dispatch(req rpcRequest) (rpcResponse, bool) {
+func (s *mcpServer) dispatch(ctx context.Context, req rpcRequest) (rpcResponse, bool) {
 	resp := rpcResponse{JSONRPC: "2.0", ID: req.ID}
 	switch req.Method {
 	case "initialize":
@@ -496,20 +498,27 @@ func (s *mcpServer) dispatch(req rpcRequest) (rpcResponse, bool) {
 	case "tools/list":
 		resp.Result = map[string]any{"tools": mcpTools()}
 	case "tools/call":
-		resp.Result = s.callTool(req.Params)
+		resp.Result = s.callTool(ctx, req.Params)
 	default:
 		resp.Error = &rpcError{Code: -32601, Message: "method not found: " + req.Method}
 	}
 	return resp, false
 }
 
-func (s *mcpServer) callTool(params json.RawMessage) any {
+func (s *mcpServer) callTool(ctx context.Context, params json.RawMessage) any {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return toolError("invalid params: " + err.Error())
+	}
+	switch p.Name {
+	case "send_batch", "send_attachment", "send_bound_message", "send_message":
+		if !s.writeMu.TryLock() {
+			return toolError("another MCP write is in progress; this request was not attempted")
+		}
+		defer s.writeMu.Unlock()
 	}
 	switch p.Name {
 	case "app_status":
@@ -524,6 +533,19 @@ func (s *mcpServer) callTool(params json.RawMessage) any {
 		return s.agentTool("conversation_summary", p.Arguments)
 	case "media_debug":
 		return s.agentTool("media_debug", p.Arguments)
+	case "send_batch":
+		calls, err := parseMessageBatch(p.Arguments)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		result := executeMessageBatch(ctx, calls, func(method string, args map[string]any) (json.RawMessage, error) {
+			if method == "send_attachment" {
+				return callAgentValueLong(s.w, method, args)
+			}
+			return callAgentValue(s.w, method, args)
+		})
+		value, _ := json.Marshal(result)
+		return toolText(string(value))
 	case "send_attachment":
 		args, err := parseAttachment(p.Arguments)
 		if err != nil {
@@ -591,7 +613,7 @@ func (s *mcpServer) statusText() string {
 	info := map[string]any{
 		"account":      gAccountName,
 		"service":      gServiceBadge,
-		"capabilities": map[string]bool{"send_attachment": true, "conversation_context": true, "send_bound_message": true},
+		"capabilities": map[string]bool{"send_attachment": true, "conversation_context": true, "send_bound_message": true, "send_batch": true},
 	}
 	if res, err := callAgent(s.w, "status", nil); err == nil {
 		info["page"] = json.RawMessage(res)
@@ -621,6 +643,7 @@ func writeRPC(rw http.ResponseWriter, resp rpcResponse) {
 
 func mcpTools() []map[string]any {
 	return []map[string]any{
+		messageBatchTool(),
 		{
 			"name":        "app_status",
 			"description": "Report which service and account this window shows, and whether the chat page is ready.",

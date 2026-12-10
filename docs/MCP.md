@@ -83,6 +83,7 @@ cat "$APPDATA/WaGramDeskLite/mcp.json"
 | `conversation_summary` | `limit` (integer, default 50) | Reply-decision data for the open conversation: the `chat` object (with `phone`, `is_saved`, `is_group`), `total`, `incoming_count`, `outgoing_count`, `last_message`, `should_reply` (true when the last message is incoming), plus the full `messages` list |
 | `send_message` | `text` (string, required) | Sends `text` in the open conversation |
 | `send_bound_message` | `recipient`, `context_id`, `text` | Submits exact text bound to the approved conversation |
+| `send_batch` | `recipient`, `context_id`, ordered `items` | Submit 1 to 10 texts/attachments; stop on failure or uncertainty |
 | `send_attachment` | `recipient`, `filename`, `data` (base64); optional `caption`, `mime`, `as` | Submits one attachment in the exact open WhatsApp or Telegram conversation |
 | `export_chat` | `limit` (integer) | Same shape as `read_messages`, intended for export |
 
@@ -117,6 +118,47 @@ Results use `submitted`, `not_submitted` or `unknown`; submission is a UI result
 not a delivery receipt. Never retry an unknown outcome automatically.
 `app_status.capabilities.send_bound_message` indicates support. The existing
 `send_message` interface is retained.
+
+## Sending an ordered batch
+
+`send_batch` submits one fixed plan of 1 to 10 text or attachment messages in
+order, to one exact open `recipient` and required page-scoped `context_id`.
+`app_status.capabilities.send_batch` reports support. The client must present
+the complete ordered manifest and obtain approval for every text, file and
+caption before invoking it. This tool does not obtain human approval itself.
+
+```json
+{
+  "recipient": "Example Recipient",
+  "context_id": "<context from app_status>",
+  "items": [
+    {"type": "text", "text": "First message"},
+    {"type": "attachment", "data": "RXhhbXBsZQ==", "filename": "example.txt",
+     "sha256": "d029f87e3d80f8fd9b1be67c7426b4cc1ff47b4a9d0a8461c826a59d8c5eb6cd", "caption": "Example document", "as": "document"},
+    {"type": "text", "text": "Last message"}
+  ]
+}
+```
+
+Attachments use the existing filename, MIME, caption and mode rules. Their
+combined decoded size must not exceed 25 MiB. Every attachment requires its
+approved SHA-256; all bytes and hashes are validated before the first send.
+The app retains those fixed bytes for the plan and never reads local paths.
+Each item uses the bound text/upload path and rechecks its approved mounted
+conversation. Existing drafts/previews are refused. Other MCP send calls are
+refused while a write is active; UI navigation or other non-MCP activity can
+still cause a bound operation to stop. This is not an atomic transaction.
+
+The batch has a two-minute submission cutoff, with the existing shorter text
+and attachment deadlines. Waiting for the current response can exceed that
+cutoff when the page is unresponsive. It stops at the first refusal, failure, uncertainty
+or budget expiry. A cancelled HTTP request stops later items; the current item
+may already have been submitted. Results include the overall `status`, known `submitted`
+count, and numbered `items` with `submitted`, `not_submitted`, `unknown` or
+`not_attempted`. Earlier submissions are not rolled back. Submission is not a
+delivery receipt. Inspect uncertain outcomes before obtaining fresh approval
+for any new attempt; never retry or resume automatically.
+
 
 ## Sending an attachment
 
