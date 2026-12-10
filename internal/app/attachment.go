@@ -14,6 +14,7 @@ const maxAttachmentSize = 25 << 20
 
 type attachmentArgs struct {
 	Recipient string `json:"recipient"`
+	ContextID string `json:"context_id"`
 	Data      string `json:"data"`
 	Filename  string `json:"filename"`
 	Mime      string `json:"mime"`
@@ -32,6 +33,9 @@ func parseAttachment(raw json.RawMessage) (attachmentArgs, error) {
 	}
 	if strings.TrimSpace(args.Recipient) == "" || len(args.Recipient) > 256 {
 		return args, errors.New("exact recipient required")
+	}
+	if len(args.ContextID) > 128 {
+		return args, errors.New("invalid conversation context")
 	}
 	if args.Filename == "" || len(args.Filename) > 255 || strings.ContainsAny(args.Filename, "/\\") || strings.IndexFunc(args.Filename, unicode.IsControl) >= 0 || args.Filename == "." || args.Filename == ".." {
 		return args, errors.New("filename must be a plain file name")

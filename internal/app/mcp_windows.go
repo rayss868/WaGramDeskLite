@@ -531,7 +531,7 @@ func (s *mcpServer) callTool(params json.RawMessage) any {
 		}
 		value, err := callAgentValueLong(s.w, "send_attachment", map[string]any{
 			"recipient": args.Recipient, "data": args.Data, "filename": args.Filename,
-			"mime": args.Mime, "caption": args.Caption, "as": args.As,
+			"mime": args.Mime, "caption": args.Caption, "as": args.As, "context_id": args.ContextID,
 			"deadline": time.Now().Add(45 * time.Second).UnixMilli(),
 		})
 		if err != nil {
@@ -578,7 +578,7 @@ func (s *mcpServer) statusText() string {
 	info := map[string]any{
 		"account":      gAccountName,
 		"service":      gServiceBadge,
-		"capabilities": map[string]bool{"send_attachment": true},
+		"capabilities": map[string]bool{"send_attachment": true, "conversation_context": true},
 	}
 	if res, err := callAgent(s.w, "status", nil); err == nil {
 		info["page"] = json.RawMessage(res)
@@ -666,12 +666,13 @@ func mcpTools() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"recipient": map[string]any{"type": "string", "description": "Exact open conversation name."},
-					"data":      map[string]any{"type": "string", "description": "Base64 file bytes, maximum 25 MiB decoded."},
-					"filename":  map[string]any{"type": "string"},
-					"mime":      map[string]any{"type": "string"},
-					"caption":   map[string]any{"type": "string", "maxLength": 1024},
-					"as":        map[string]any{"type": "string", "enum": []string{"document", "media"}, "default": "document"},
+					"recipient":  map[string]any{"type": "string", "description": "Exact open conversation name."},
+					"context_id": map[string]any{"type": "string", "description": "Optional page-scoped context from app_status, rechecked throughout the upload."},
+					"data":       map[string]any{"type": "string", "description": "Base64 file bytes, maximum 25 MiB decoded."},
+					"filename":   map[string]any{"type": "string"},
+					"mime":       map[string]any{"type": "string"},
+					"caption":    map[string]any{"type": "string", "maxLength": 1024},
+					"as":         map[string]any{"type": "string", "enum": []string{"document", "media"}, "default": "document"},
 				},
 				"required":             []string{"recipient", "data", "filename"},
 				"additionalProperties": false,

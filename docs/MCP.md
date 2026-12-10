@@ -109,6 +109,21 @@ file and any caption before calling this write tool. It does not open a native
 approval dialog. `app_status.capabilities.send_attachment` indicates whether
 this build provides the tool.
 
+When `app_status.capabilities.conversation_context` is true, the page status
+includes `conversation_context` with `version`, `open`, `name`, `phone` and
+`context_id`. This reads the mounted header and composer without opening a
+contact drawer or reading messages. A missing conversation reports `open:false`.
+The context token is specific to this page and mounted conversation; it is not
+a permanent chat identifier. Removing the mounted header or its ancestors,
+changing its title (including away and back), page reload, or a changed URL at
+the next snapshot invalidates it. It does not identify contacts across mounts.
+
+Clients can record this context before approval, require the same exact name
+and context afterward, and pass `context_id` to `send_attachment`. A stale token
+is rejected before file injection, and the context remains checked during the
+upload. Unknown group classification or sidebar selection flags are not turned
+into false values or treated as positive recipient evidence.
+
 ```json
 {
   "recipient": "Example Recipient",

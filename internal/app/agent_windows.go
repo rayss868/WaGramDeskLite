@@ -291,13 +291,62 @@ const agentScript = `
 		return exact ? (v || '') : (v || '').trim();
 	}
 
+	var contextNonce = '', contextSequence = 0, contextRoot = null, contextHeader = null, contextHref = '', contextName = '', contextObserver = null;
+	function conversationElements() {
+		var root = isTG() ? q('#MiddleColumn') : q('#main');
+		var header = isTG() ? q('.MiddleHeader [data-testid="chat-header-info"] .fullName') || q('.MiddleHeader .title') : q('[data-testid="conversation-info-header-chat-title"]');
+		var input = root && root.querySelector(isTG() ? '[data-testid="message-input"][contenteditable="true"]' : 'footer [contenteditable="true"]');
+		return { root: root, header: header, input: input };
+	}
+
+	// This token binds a mounted conversation within this page, not a permanent
+	// chat ID. Title changes invalidate it even if the user navigates back.
+	function conversationContext() {
+		function changed(records) {
+			for (var i = 0; i < records.length; i++) {
+				var record = records[i];
+				if (contextHeader && (record.target === contextHeader || contextHeader.contains(record.target))) { contextSequence++; }
+				for (var j = 0; j < record.removedNodes.length; j++) {
+					var node = record.removedNodes[j];
+					if (contextHeader && (node === contextHeader || (node.contains && node.contains(contextHeader)))) { contextSequence++; }
+				}
+			}
+		}
+		if (contextObserver) { changed(contextObserver.takeRecords()); }
+		var elements = conversationElements(), root = elements.root, header = elements.header;
+		var name = txt(header), href = location.href;
+		if ((!isWA() && !isTG()) || !root || !header || !root.contains(header) || !elements.input || !name) {
+			if (contextObserver) { contextObserver.disconnect(); contextObserver = null; }
+			if (contextRoot || contextHeader) { contextSequence++; }
+			contextRoot = contextHeader = null;
+			return { version: 1, open: false, name: '', phone: '', context_id: '' };
+		}
+		if (!contextNonce) {
+			try {
+				var bytes = new Uint32Array(4); window.crypto.getRandomValues(bytes);
+				for (var k = 0; k < bytes.length; k++) { contextNonce += ('00000000' + bytes[k].toString(16)).slice(-8); }
+			} catch (e) { return { version: 1, open: false, name: '', phone: '', context_id: '' }; }
+		}
+		if (root !== contextRoot || header !== contextHeader || href !== contextHref || name !== contextName) {
+			if (contextObserver) { contextObserver.disconnect(); }
+			contextRoot = root; contextHeader = header; contextHref = href; contextName = name; contextSequence++;
+			contextObserver = new MutationObserver(changed);
+			contextObserver.observe(header, { childList: true, subtree: true, characterData: true });
+			for (var ancestor = header.parentNode; ancestor; ancestor = ancestor.parentNode) {
+				contextObserver.observe(ancestor, { childList: true });
+			}
+		}
+		return { version: 1, open: true, name: name, phone: phoneFromText(name), context_id: contextNonce + ':' + contextSequence };
+	}
+
 	var AGENT = {};
 
 	AGENT.status = function () {
 		return {
 			service: isTG() ? 'telegram' : (isWA() ? 'whatsapp' : 'unknown'),
 			ready: !!composer(),
-			title: document.title
+			title: document.title,
+			conversation_context: conversationContext()
 		};
 	};
 
@@ -842,14 +891,14 @@ const agentScript = `
 	var mediaBusy = false;
 	AGENT.send_attachment = function (args) {
 		if (mediaBusy) { return { status: 'not_submitted', error: 'another attachment is in progress' }; }
-		var root = isTG() ? q('#MiddleColumn') : q('#main');
-		var header = isTG() ? q('.MiddleHeader [data-testid="chat-header-info"] .fullName') || q('.MiddleHeader .title') : q('[data-testid="conversation-info-header-chat-title"]');
-		var input = root && root.querySelector(isTG() ? '[data-testid="message-input"][contenteditable="true"]' : 'footer [contenteditable="true"]');
+		var elements = conversationElements(), root = elements.root, header = elements.header, input = elements.input;
+		var context = conversationContext();
 		var href = location.href;
 		var recipient = args && args.recipient;
 		if ((!isWA() && !isTG()) || !root || !header || !input || !recipient || txt(header).toLowerCase() !== recipient.trim().toLowerCase()) {
 			return { status: 'not_submitted', error: 'exact open recipient could not be verified' };
 		}
+		if (!context.open || (args.context_id && args.context_id !== context.context_id)) { return { status: 'not_submitted', error: 'conversation context changed after approval' }; }
 		if (boxText(input) || q('[data-testid="attachment-send"], [data-testid="media-caption-input"], div[aria-label="Add a caption"]')) {
 			return { status: 'not_submitted', error: 'finish the existing draft or attachment first' };
 		}
@@ -861,7 +910,7 @@ const agentScript = `
 		var events = ['pointerdown', 'keydown', 'paste', 'drop', 'change'];
 		for (var i = 0; i < events.length; i++) { document.addEventListener(events[i], cancel, true); }
 		function verify() {
-			return !cancelled && Date.now() < args.deadline && location.href === href && root.isConnected && header.isConnected && txt(header).toLowerCase() === recipient.trim().toLowerCase();
+			return !cancelled && conversationContext().context_id === context.context_id && Date.now() < args.deadline && location.href === href && root.isConnected && header.isConnected && txt(header).toLowerCase() === recipient.trim().toLowerCase();
 		}
 		function finish(value) {
 			for (var i = 0; i < events.length; i++) { document.removeEventListener(events[i], cancel, true); }
