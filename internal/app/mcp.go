@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -52,8 +53,9 @@ type mcpEndpoint struct {
 }
 
 type mcpServer struct {
-	w     webview.WebView
-	token string
+	w       webview.WebView
+	token   string
+	writeMu sync.Mutex
 
 	// pace guards the gap between consecutive /api/send calls so a batch is
 	// spread out over time rather than fired back-to-back.
@@ -161,7 +163,7 @@ func (s *mcpServer) handle(rw http.ResponseWriter, r *http.Request) {
 		writeRPC(rw, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
 		return
 	}
-	resp, notify := s.dispatch(req)
+	resp, notify := s.dispatch(r.Context(), req)
 	if notify {
 		rw.WriteHeader(http.StatusAccepted)
 		return
@@ -265,6 +267,8 @@ func sniffMime(name string) string {
 		return "image/gif"
 	case ".webp":
 		return "image/webp"
+	case ".mp4":
+		return "video/mp4"
 	case ".pdf":
 		return "application/pdf"
 	case ".txt":
@@ -478,7 +482,7 @@ func (s *mcpServer) sendByPhone(phone, text, fileB64, fileName, mime, asMode str
 	return out, nil
 }
 
-func (s *mcpServer) dispatch(req rpcRequest) (rpcResponse, bool) {
+func (s *mcpServer) dispatch(ctx context.Context, req rpcRequest) (rpcResponse, bool) {
 	resp := rpcResponse{JSONRPC: "2.0", ID: req.ID}
 	switch req.Method {
 	case "initialize":
@@ -494,20 +498,27 @@ func (s *mcpServer) dispatch(req rpcRequest) (rpcResponse, bool) {
 	case "tools/list":
 		resp.Result = map[string]any{"tools": mcpTools()}
 	case "tools/call":
-		resp.Result = s.callTool(req.Params)
+		resp.Result = s.callTool(ctx, req.Params)
 	default:
 		resp.Error = &rpcError{Code: -32601, Message: "method not found: " + req.Method}
 	}
 	return resp, false
 }
 
-func (s *mcpServer) callTool(params json.RawMessage) any {
+func (s *mcpServer) callTool(ctx context.Context, params json.RawMessage) any {
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return toolError("invalid params: " + err.Error())
+	}
+	switch p.Name {
+	case "send_batch", "send_attachment", "send_bound_message", "send_message":
+		if !s.writeMu.TryLock() {
+			return toolError("another MCP write is in progress; this request was not attempted")
+		}
+		defer s.writeMu.Unlock()
 	}
 	switch p.Name {
 	case "app_status":
@@ -522,6 +533,46 @@ func (s *mcpServer) callTool(params json.RawMessage) any {
 		return s.agentTool("conversation_summary", p.Arguments)
 	case "media_debug":
 		return s.agentTool("media_debug", p.Arguments)
+	case "send_batch":
+		calls, err := parseMessageBatch(p.Arguments)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		result := executeMessageBatch(ctx, calls, func(method string, args map[string]any) (json.RawMessage, error) {
+			if method == "send_attachment" {
+				return callAgentValueLong(s.w, method, args)
+			}
+			return callAgentValue(s.w, method, args)
+		})
+		value, _ := json.Marshal(result)
+		return toolText(string(value))
+	case "send_attachment":
+		args, err := parseAttachment(p.Arguments)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		value, err := callAgentValueLong(s.w, "send_attachment", map[string]any{
+			"recipient": args.Recipient, "data": args.Data, "filename": args.Filename,
+			"mime": args.Mime, "caption": args.Caption, "as": args.As, "context_id": args.ContextID,
+			"deadline": time.Now().Add(45 * time.Second).UnixMilli(),
+		})
+		if err != nil {
+			return toolError("Attachment outcome unknown; check the chat before any new attempt: " + err.Error())
+		}
+		return toolText(string(value))
+	case "send_bound_message":
+		args, err := parseBoundMessage(p.Arguments)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		value, err := callAgentValue(s.w, "send_bound_message", map[string]any{
+			"recipient": args.Recipient, "context_id": args.ContextID, "text": args.Text,
+			"deadline": time.Now().Add(5 * time.Second).UnixMilli(),
+		})
+		if err != nil {
+			return toolError("Text outcome unknown; check the chat before any new attempt: " + err.Error())
+		}
+		return toolText(string(value))
 	case "send_message":
 		return s.agentTool("send_message", p.Arguments)
 	case "export_chat":
@@ -560,8 +611,9 @@ func (s *mcpServer) agentTool(fn string, args json.RawMessage) any {
 
 func (s *mcpServer) statusText() string {
 	info := map[string]any{
-		"account": gAccountName,
-		"service": gServiceBadge,
+		"account":      gAccountName,
+		"service":      gServiceBadge,
+		"capabilities": map[string]bool{"send_attachment": true, "conversation_context": true, "send_bound_message": true, "send_batch": true},
 	}
 	if res, err := callAgent(s.w, "status", nil); err == nil {
 		info["page"] = json.RawMessage(res)
@@ -591,6 +643,7 @@ func writeRPC(rw http.ResponseWriter, resp rpcResponse) {
 
 func mcpTools() []map[string]any {
 	return []map[string]any{
+		messageBatchTool(),
 		{
 			"name":        "app_status",
 			"description": "Report which service and account this window shows, and whether the chat page is ready.",
@@ -641,6 +694,38 @@ func mcpTools() []map[string]any {
 					"clickAttach": map[string]any{"type": "boolean", "description": "Open the attach (plus) menu before dumping."},
 					"clickItem":   map[string]any{"type": "string", "description": "Text substring of a menu item to click (input click suppressed)."},
 				},
+			},
+		},
+		{
+			"name":        "send_attachment",
+			"description": "Submit ONE attachment with an optional caption in the exact open conversation. The client must obtain approval for the recipient, file and caption first. A submitted result is not a delivery receipt; never retry an unknown outcome automatically.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"recipient":  map[string]any{"type": "string", "description": "Exact open conversation name."},
+					"context_id": map[string]any{"type": "string", "description": "Optional page-scoped context from app_status, rechecked throughout the upload."},
+					"data":       map[string]any{"type": "string", "description": "Base64 file bytes, maximum 25 MiB decoded."},
+					"filename":   map[string]any{"type": "string"},
+					"mime":       map[string]any{"type": "string"},
+					"caption":    map[string]any{"type": "string", "maxLength": 1024},
+					"as":         map[string]any{"type": "string", "enum": []string{"document", "media"}, "default": "document"},
+				},
+				"required":             []string{"recipient", "data", "filename"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        "send_bound_message",
+			"description": "Submit exact text in a recipient/context-bound conversation after client approval. Refuse drafts or previews, and never retry an unknown outcome automatically.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"recipient":  map[string]any{"type": "string", "description": "Exact open conversation name."},
+					"context_id": map[string]any{"type": "string", "description": "Page-scoped context from app_status."},
+					"text":       map[string]any{"type": "string", "maxLength": 10000},
+				},
+				"required":             []string{"recipient", "context_id", "text"},
+				"additionalProperties": false,
 			},
 		},
 		{

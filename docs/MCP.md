@@ -82,6 +82,9 @@ cat "$APPDATA/WaGramDeskLite/mcp.json"
 | `read_messages` | `limit` (integer, default 50) | Recent messages of the open conversation (`text`, `time`, `outgoing`) plus a `chat` object with the contact's `name`, `phone`, `is_saved`, `is_group` |
 | `conversation_summary` | `limit` (integer, default 50) | Reply-decision data for the open conversation: the `chat` object (with `phone`, `is_saved`, `is_group`), `total`, `incoming_count`, `outgoing_count`, `last_message`, `should_reply` (true when the last message is incoming), plus the full `messages` list |
 | `send_message` | `text` (string, required) | Sends `text` in the open conversation |
+| `send_bound_message` | `recipient`, `context_id`, `text` | Submits exact text bound to the approved conversation |
+| `send_batch` | `recipient`, `context_id`, ordered `items` | Submit 1 to 10 texts/attachments; stop on failure or uncertainty |
+| `send_attachment` | `recipient`, `filename`, `data` (base64); optional `caption`, `mime`, `as` | Submits one attachment in the exact open WhatsApp or Telegram conversation |
 | `export_chat` | `limit` (integer) | Same shape as `read_messages`, intended for export |
 
 `read_messages` and `export_chat` return an empty list when no conversation is
@@ -98,6 +101,119 @@ first, then `read_messages` or `send_message`. There is no server-initiated
 event stream: an agent detects incoming messages by polling `list_chats` (each
 row carries its `unread` count and last-message `preview`) and opening the ones
 that matter.
+
+## Sending recipient-bound text
+
+`send_bound_message` requires the exact open `recipient`, the `context_id` from
+`app_status.page.value.conversation_context`, and nonempty `text` up to 10,000
+characters. The client must obtain approval for that recipient and exact text
+before invocation. No native approval dialog is introduced.
+
+The operation refuses existing drafts/previews and rechecks the same composer,
+recipient/context, exact inserted text, user interaction and deadline before
+using that composer's send controls. Bound text and uploads share the write
+guard. Cancellation can leave the text as a draft for the user to inspect.
+
+Results use `submitted`, `not_submitted` or `unknown`; submission is a UI result,
+not a delivery receipt. Never retry an unknown outcome automatically.
+`app_status.capabilities.send_bound_message` indicates support. The existing
+`send_message` interface is retained.
+
+## Sending an ordered batch
+
+`send_batch` submits one fixed plan of 1 to 10 text or attachment messages in
+order, to one exact open `recipient` and required page-scoped `context_id`.
+`app_status.capabilities.send_batch` reports support. The client must present
+the complete ordered manifest and obtain approval for every text, file and
+caption before invoking it. This tool does not obtain human approval itself.
+
+```json
+{
+  "recipient": "Example Recipient",
+  "context_id": "<context from app_status>",
+  "items": [
+    {"type": "text", "text": "First message"},
+    {"type": "attachment", "data": "RXhhbXBsZQ==", "filename": "example.txt",
+     "sha256": "d029f87e3d80f8fd9b1be67c7426b4cc1ff47b4a9d0a8461c826a59d8c5eb6cd", "caption": "Example document", "as": "document"},
+    {"type": "text", "text": "Last message"}
+  ]
+}
+```
+
+Attachments use the existing filename, MIME, caption and mode rules. Their
+combined decoded size must not exceed 25 MiB. Every attachment requires its
+approved SHA-256; all bytes and hashes are validated before the first send.
+The app retains those fixed bytes for the plan and never reads local paths.
+Each item uses the bound text/upload path and rechecks its approved mounted
+conversation. Existing drafts/previews are refused. Other MCP send calls are
+refused while a write is active; UI navigation or other non-MCP activity can
+still cause a bound operation to stop. This is not an atomic transaction.
+
+The batch has a two-minute submission cutoff, with the existing shorter text
+and attachment deadlines. Waiting for the current response can exceed that
+cutoff when the page is unresponsive. It stops at the first refusal, failure, uncertainty
+or budget expiry. A cancelled HTTP request stops later items; the current item
+may already have been submitted. Results include the overall `status`, known `submitted`
+count, and numbered `items` with `submitted`, `not_submitted`, `unknown` or
+`not_attempted`. Earlier submissions are not rolled back. Submission is not a
+delivery receipt. Inspect uncertain outcomes before obtaining fresh approval
+for any new attempt; never retry or resume automatically.
+
+
+## Sending an attachment
+
+`send_attachment` accepts one file as base64 bytes, not a path on the machine
+running WaGram. Open the intended conversation first and pass its exact name
+as `recipient`. The client must obtain approval for that recipient, the exact
+file and any caption before calling this write tool. It does not open a native
+approval dialog. `app_status.capabilities.send_attachment` indicates whether
+this build provides the tool.
+
+When `app_status.capabilities.conversation_context` is true, the page status
+includes `conversation_context` with `version`, `open`, `name`, `phone` and
+`context_id`. This reads the mounted header and composer without opening a
+contact drawer or reading messages. A missing conversation reports `open:false`.
+The context token is specific to this page and mounted conversation; it is not
+a permanent chat identifier. Removing the mounted header or its ancestors,
+changing its title (including away and back), page reload, or a changed URL at
+the next snapshot invalidates it. It does not identify contacts across mounts.
+An attachment dialog can temporarily disable the mounted conversation editor.
+Approval snapshots report `open:false` while that editor is disabled or an
+attachment preview is open. An upload already in progress retains its bound
+context; `send_attachment` requires an editable composer before starting.
+
+Clients can record this context before approval, require the same exact name
+and context afterward, and pass `context_id` to `send_attachment`. A stale token
+is rejected before file injection, and the context remains checked during the
+upload. Unknown group classification or sidebar selection flags are not turned
+into false values or treated as positive recipient evidence.
+
+```json
+{
+  "recipient": "Example Recipient",
+  "filename": "example.txt",
+  "data": "RXhhbXBsZQ==",
+  "caption": "Optional caption",
+  "as": "document"
+}
+```
+
+Files must contain 1 byte to 25 MiB of data. Captions are optional and limited
+to 1,024 characters. `as` defaults to `document`, preserving the file as an
+attachment. `media` supports JPEG, PNG and MP4; send other formats as documents.
+An omitted `mime` is inferred from the filename. Stickers, albums and remote
+URL fetching are not part of this tool.
+
+The operation refuses an existing draft or attachment preview, checks the
+recipient throughout the upload flow and stops on user interaction or an
+expired request. It only clicks the attachment preview's send control after
+the caption matches. A cancelled operation may leave its preview open for the
+user to inspect or dismiss.
+
+The returned `status` is `submitted`, `not_submitted` or `unknown`.
+`submitted` means the UI accepted the preview submission, not that the server
+delivered the message. An error or `unknown` outcome must be checked in the
+chat before considering another attempt; there is no automatic send retry.
 
 ## Incoming-message webhooks
 
