@@ -82,6 +82,7 @@ cat "$APPDATA/WaGramDeskLite/mcp.json"
 | `read_messages` | `limit` (integer, default 50) | Recent messages of the open conversation (`text`, `time`, `outgoing`) plus a `chat` object with the contact's `name`, `phone`, `is_saved`, `is_group` |
 | `conversation_summary` | `limit` (integer, default 50) | Reply-decision data for the open conversation: the `chat` object (with `phone`, `is_saved`, `is_group`), `total`, `incoming_count`, `outgoing_count`, `last_message`, `should_reply` (true when the last message is incoming), plus the full `messages` list |
 | `send_message` | `text` (string, required) | Sends `text` in the open conversation |
+| `send_bound_message` | `recipient`, `context_id`, `text` | Submits exact text bound to the approved conversation |
 | `send_attachment` | `recipient`, `filename`, `data` (base64); optional `caption`, `mime`, `as` | Submits one attachment in the exact open WhatsApp or Telegram conversation |
 | `export_chat` | `limit` (integer) | Same shape as `read_messages`, intended for export |
 
@@ -99,6 +100,23 @@ first, then `read_messages` or `send_message`. There is no server-initiated
 event stream: an agent detects incoming messages by polling `list_chats` (each
 row carries its `unread` count and last-message `preview`) and opening the ones
 that matter.
+
+## Sending recipient-bound text
+
+`send_bound_message` requires the exact open `recipient`, the `context_id` from
+`app_status.page.value.conversation_context`, and nonempty `text` up to 10,000
+characters. The client must obtain approval for that recipient and exact text
+before invocation. No native approval dialog is introduced.
+
+The operation refuses existing drafts/previews and rechecks the same composer,
+recipient/context, exact inserted text, user interaction and deadline before
+using that composer's send controls. Bound text and uploads share the write
+guard. Cancellation can leave the text as a draft for the user to inspect.
+
+Results use `submitted`, `not_submitted` or `unknown`; submission is a UI result,
+not a delivery receipt. Never retry an unknown outcome automatically.
+`app_status.capabilities.send_bound_message` indicates support. The existing
+`send_message` interface is retained.
 
 ## Sending an attachment
 

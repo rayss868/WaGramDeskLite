@@ -538,6 +538,19 @@ func (s *mcpServer) callTool(params json.RawMessage) any {
 			return toolError("Attachment outcome unknown; check the chat before any new attempt: " + err.Error())
 		}
 		return toolText(string(value))
+	case "send_bound_message":
+		args, err := parseBoundMessage(p.Arguments)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		value, err := callAgentValue(s.w, "send_bound_message", map[string]any{
+			"recipient": args.Recipient, "context_id": args.ContextID, "text": args.Text,
+			"deadline": time.Now().Add(5 * time.Second).UnixMilli(),
+		})
+		if err != nil {
+			return toolError("Text outcome unknown; check the chat before any new attempt: " + err.Error())
+		}
+		return toolText(string(value))
 	case "send_message":
 		return s.agentTool("send_message", p.Arguments)
 	case "export_chat":
@@ -578,7 +591,7 @@ func (s *mcpServer) statusText() string {
 	info := map[string]any{
 		"account":      gAccountName,
 		"service":      gServiceBadge,
-		"capabilities": map[string]bool{"send_attachment": true, "conversation_context": true},
+		"capabilities": map[string]bool{"send_attachment": true, "conversation_context": true, "send_bound_message": true},
 	}
 	if res, err := callAgent(s.w, "status", nil); err == nil {
 		info["page"] = json.RawMessage(res)
@@ -675,6 +688,20 @@ func mcpTools() []map[string]any {
 					"as":         map[string]any{"type": "string", "enum": []string{"document", "media"}, "default": "document"},
 				},
 				"required":             []string{"recipient", "data", "filename"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        "send_bound_message",
+			"description": "Submit exact text in a recipient/context-bound conversation after client approval. Refuse drafts or previews, and never retry an unknown outcome automatically.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"recipient":  map[string]any{"type": "string", "description": "Exact open conversation name."},
+					"context_id": map[string]any{"type": "string", "description": "Page-scoped context from app_status."},
+					"text":       map[string]any{"type": "string", "maxLength": 10000},
+				},
+				"required":             []string{"recipient", "context_id", "text"},
 				"additionalProperties": false,
 			},
 		},
