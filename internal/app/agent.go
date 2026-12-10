@@ -1090,6 +1090,8 @@ const agentScript = `
 								capBusy = false; capDone = !verify || boxText(capBox, true) === caption;
 							}
 						} catch (eCap) { capBusy = false; capDone = !verify; }
+						// Let the page commit caption state before a later poll can send.
+						return;
 					}
 				}
 				var btn = verify ? attachmentSendButton() : attachmentSendButton() || first([
