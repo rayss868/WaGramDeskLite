@@ -265,6 +265,8 @@ func sniffMime(name string) string {
 		return "image/gif"
 	case ".webp":
 		return "image/webp"
+	case ".mp4":
+		return "video/mp4"
 	case ".pdf":
 		return "application/pdf"
 	case ".txt":
@@ -522,6 +524,20 @@ func (s *mcpServer) callTool(params json.RawMessage) any {
 		return s.agentTool("conversation_summary", p.Arguments)
 	case "media_debug":
 		return s.agentTool("media_debug", p.Arguments)
+	case "send_attachment":
+		args, err := parseAttachment(p.Arguments)
+		if err != nil {
+			return toolError(err.Error())
+		}
+		value, err := callAgentValueLong(s.w, "send_attachment", map[string]any{
+			"recipient": args.Recipient, "data": args.Data, "filename": args.Filename,
+			"mime": args.Mime, "caption": args.Caption, "as": args.As, "context_id": args.ContextID,
+			"deadline": time.Now().Add(45 * time.Second).UnixMilli(),
+		})
+		if err != nil {
+			return toolError("Attachment outcome unknown; check the chat before any new attempt: " + err.Error())
+		}
+		return toolText(string(value))
 	case "send_message":
 		return s.agentTool("send_message", p.Arguments)
 	case "export_chat":
@@ -560,8 +576,9 @@ func (s *mcpServer) agentTool(fn string, args json.RawMessage) any {
 
 func (s *mcpServer) statusText() string {
 	info := map[string]any{
-		"account": gAccountName,
-		"service": gServiceBadge,
+		"account":      gAccountName,
+		"service":      gServiceBadge,
+		"capabilities": map[string]bool{"send_attachment": true, "conversation_context": true},
 	}
 	if res, err := callAgent(s.w, "status", nil); err == nil {
 		info["page"] = json.RawMessage(res)
@@ -641,6 +658,24 @@ func mcpTools() []map[string]any {
 					"clickAttach": map[string]any{"type": "boolean", "description": "Open the attach (plus) menu before dumping."},
 					"clickItem":   map[string]any{"type": "string", "description": "Text substring of a menu item to click (input click suppressed)."},
 				},
+			},
+		},
+		{
+			"name":        "send_attachment",
+			"description": "Submit ONE attachment with an optional caption in the exact open conversation. The client must obtain approval for the recipient, file and caption first. A submitted result is not a delivery receipt; never retry an unknown outcome automatically.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"recipient":  map[string]any{"type": "string", "description": "Exact open conversation name."},
+					"context_id": map[string]any{"type": "string", "description": "Optional page-scoped context from app_status, rechecked throughout the upload."},
+					"data":       map[string]any{"type": "string", "description": "Base64 file bytes, maximum 25 MiB decoded."},
+					"filename":   map[string]any{"type": "string"},
+					"mime":       map[string]any{"type": "string"},
+					"caption":    map[string]any{"type": "string", "maxLength": 1024},
+					"as":         map[string]any{"type": "string", "enum": []string{"document", "media"}, "default": "document"},
+				},
+				"required":             []string{"recipient", "data", "filename"},
+				"additionalProperties": false,
 			},
 		},
 		{

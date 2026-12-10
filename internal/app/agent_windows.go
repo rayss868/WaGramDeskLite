@@ -286,9 +286,65 @@ const agentScript = `
 		return boxText(box);
 	}
 
-	function boxText(box) {
+	function boxText(box, exact) {
 		var v = box.value !== undefined ? box.value : (box.innerText || box.textContent || '');
-		return (v || '').trim();
+		return exact ? (v || '') : (v || '').trim();
+	}
+
+	var contextNonce = '', contextSequence = 0, contextRoot = null, contextHeader = null, contextHref = '', contextName = '', contextObserver = null;
+	function conversationElements() {
+		var root = isTG() ? q('#MiddleColumn') : q('#main');
+		var header = isTG() ? q('.MiddleHeader [data-testid="chat-header-info"] .fullName') || q('.MiddleHeader .title') : q('[data-testid="conversation-info-header-chat-title"]');
+		var input = root && root.querySelector(isTG() ? '[data-testid="message-input"], #editable-message-text' : 'footer [contenteditable="true"]');
+		return { root: root, header: header, input: input };
+	}
+	function attachmentPreview() {
+		return q('[data-testid="attachment-send"], #editable-message-text-modal, [data-testid="media-caption-input"], div[aria-label="Add a caption"]');
+	}
+
+	// This token binds a mounted conversation within this page, not a permanent
+	// chat ID. Title changes invalidate it even if the user navigates back.
+	function conversationContext(allowAttachment) {
+		function changed(records) {
+			for (var i = 0; i < records.length; i++) {
+				var record = records[i];
+				if (contextHeader && (record.target === contextHeader || contextHeader.contains(record.target))) { contextSequence++; }
+				for (var j = 0; j < record.removedNodes.length; j++) {
+					var node = record.removedNodes[j];
+					if (contextHeader && (node === contextHeader || (node.contains && node.contains(contextHeader)))) { contextSequence++; }
+				}
+			}
+		}
+		if (contextObserver) { changed(contextObserver.takeRecords()); }
+		var elements = conversationElements(), root = elements.root, header = elements.header;
+		var name = txt(header), href = location.href;
+		if ((!isWA() && !isTG()) || !root || !header || !root.contains(header) || !elements.input || !name) {
+			if (contextObserver) { contextObserver.disconnect(); contextObserver = null; }
+			if (contextRoot || contextHeader) { contextSequence++; }
+			contextRoot = contextHeader = null;
+			return { version: 1, open: false, name: '', phone: '', context_id: '' };
+		}
+		if (!contextNonce) {
+			try {
+				var bytes = new Uint32Array(4); window.crypto.getRandomValues(bytes);
+				for (var k = 0; k < bytes.length; k++) { contextNonce += ('00000000' + bytes[k].toString(16)).slice(-8); }
+			} catch (e) { return { version: 1, open: false, name: '', phone: '', context_id: '' }; }
+		}
+		if (root !== contextRoot || header !== contextHeader || href !== contextHref || name !== contextName) {
+			if (contextObserver) { contextObserver.disconnect(); }
+			contextRoot = root; contextHeader = header; contextHref = href; contextName = name; contextSequence++;
+			contextObserver = new MutationObserver(changed);
+			contextObserver.observe(header, { childList: true, subtree: true, characterData: true });
+			for (var ancestor = header.parentNode; ancestor; ancestor = ancestor.parentNode) {
+				contextObserver.observe(ancestor, { childList: true });
+			}
+		}
+		// New approval snapshots require an editable main composer without a preview.
+		// An owned upload retains its bound context while its preview disables it.
+		if (!allowAttachment && ((!elements.input.isContentEditable && elements.input.getAttribute('contenteditable') !== 'true') || attachmentPreview())) {
+			return { version: 1, open: false, name: '', phone: '', context_id: '' };
+		}
+		return { version: 1, open: true, name: name, phone: phoneFromText(name), context_id: contextNonce + ':' + contextSequence };
 	}
 
 	var AGENT = {};
@@ -297,7 +353,8 @@ const agentScript = `
 		return {
 			service: isTG() ? 'telegram' : (isWA() ? 'whatsapp' : 'unknown'),
 			ready: !!composer(),
-			title: document.title
+			title: document.title,
+			conversation_context: conversationContext()
 		};
 	};
 
@@ -839,6 +896,40 @@ const agentScript = `
 		});
 	};
 
+	var mediaBusy = false;
+	AGENT.send_attachment = function (args) {
+		if (mediaBusy) { return { status: 'not_submitted', error: 'another attachment is in progress' }; }
+		var elements = conversationElements(), root = elements.root, header = elements.header, input = elements.input;
+		var context = conversationContext();
+		var href = location.href;
+		var recipient = args && args.recipient;
+		if ((!isWA() && !isTG()) || !root || !header || !input || !recipient || txt(header).toLowerCase() !== recipient.trim().toLowerCase()) {
+			return { status: 'not_submitted', error: 'exact open recipient could not be verified' };
+		}
+		if (!context.open || (args.context_id && args.context_id !== context.context_id)) { return { status: 'not_submitted', error: 'conversation context changed after approval' }; }
+		if (!input.isContentEditable && input.getAttribute('contenteditable') !== 'true') { return { status: 'not_submitted', error: 'conversation composer is not editable' }; }
+		if (boxText(input) || attachmentPreview()) {
+			return { status: 'not_submitted', error: 'finish the existing draft or attachment first' };
+		}
+		if (!args.deadline || !isFinite(args.deadline) || Date.now() >= args.deadline) {
+			return { status: 'not_submitted', error: 'attachment request expired' };
+		}
+		var cancelled = false;
+		function cancel(e) { if (e.isTrusted) { cancelled = true; } }
+		var events = ['pointerdown', 'keydown', 'paste', 'drop', 'change'];
+		for (var i = 0; i < events.length; i++) { document.addEventListener(events[i], cancel, true); }
+		function verify() {
+			return !cancelled && conversationContext(true).context_id === context.context_id && Date.now() < args.deadline && location.href === href && root.isConnected && header.isConnected && txt(header).toLowerCase() === recipient.trim().toLowerCase();
+		}
+		function finish(value) {
+			for (var i = 0; i < events.length; i++) { document.removeEventListener(events[i], cancel, true); }
+			return { status: value.sent === true ? 'submitted' : value.clicked ? 'unknown' : 'not_submitted', file: args.filename, as: args.as, error: value.error || (value.stuck ? 'attachment preview did not finish' : '') };
+		}
+		try {
+			return Promise.resolve(AGENT.send_media({ data: args.data, filename: args.filename, mime: args.mime, caption: args.caption, as: args.as, verify: verify, humanizer: { base: 0, jitter: 0, typing: 0, send: 0 } })).then(finish, function () { return finish({ clicked: true, error: 'attachment outcome unknown; check the chat before a new attempt' }); });
+		} catch (e) { return finish({ clicked: true, error: 'attachment outcome unknown; check the chat before a new attempt' }); }
+	};
+
 	// send_media attaches one file (base64) to the open chat and sends it,
 	// with an optional text caption. Three modes:
 	//   sticker  - WhatsApp keeps a persistent input[accept="image/*"] in the
@@ -851,6 +942,16 @@ const agentScript = `
 	// dialog, so the resulting message type matches the menu choice. Returns a
 	// Promise; the Go bridge unwraps it.
 	AGENT.send_media = function (args) {
+		if (mediaBusy) { return { sent: false, error: 'another attachment is in progress' }; }
+		mediaBusy = true;
+		function done(value) { mediaBusy = false; return value; }
+		try {
+			return Promise.resolve(sendMedia(args)).then(done, function (error) { mediaBusy = false; throw error; });
+		} catch (e) { mediaBusy = false; throw e; }
+	};
+
+	function sendMedia(args) {
+		var verify = args && args.verify;
 		var b64 = (args && args.data) || '';
 		var name = (args && args.filename) || 'upload.bin';
 		var mime = (args && args.mime) || 'application/octet-stream';
@@ -888,12 +989,14 @@ const agentScript = `
 		function jit(ms) { return ms > 0 ? ms + Math.floor(Math.random() * Math.ceil(ms * humJit)) : 0; }
 
 		function injectInto(input) {
+			if (verify && !verify()) { throw new Error('attachment cancelled'); }
 			var dt = new DataTransfer();
 			dt.items.add(file);
 			input.files = dt.files;
 			input.dispatchEvent(new Event('change', { bubbles: true }));
 		}
 		function attachBtn() {
+			if (isTG()) { return q('#MiddleColumn .AttachMenu--button'); }
 			var btns = document.querySelectorAll('footer [role="button"],footer button');
 			for (var i = 0; i < btns.length; i++) {
 				var ic = '', al = (btns[i].getAttribute('aria-label') || '').toLowerCase();
@@ -903,6 +1006,11 @@ const agentScript = `
 			return null;
 		}
 		function menuItem(label) {
+			if (isTG()) {
+				var marked = q('.AttachMenu [data-testid="attach-' + (wantDoc ? 'document' : 'media') + '"]');
+				var icon = q('.AttachMenu .MenuItem .icon-' + (wantDoc ? 'document' : 'media'));
+				return marked || (icon && icon.closest('.MenuItem'));
+			}
 			// Match only the attach-menu items, by their aria-label (the DOM
 			// probe confirmed they carry aria-label "Document" / "Photos &
 			// videos"). A textContent fallback matched document message bubbles
@@ -936,6 +1044,19 @@ const agentScript = `
 				setTimeout(step, typingMs + Math.floor(Math.random() * Math.ceil(typingMs * 0.5)));
 			})();
 		}
+		function attachmentSendButton() {
+			if (isTG()) {
+				var marked = q('[data-testid="attachment-send"]');
+				var captionBox = q('#editable-message-text-modal');
+				var modal = captionBox && captionBox.closest('.Modal[role="dialog"]');
+				return marked || (modal && modal.querySelector('button .icon-new-send'));
+			}
+			return first([
+				'button[aria-label="Send 1 selected"]',
+				'[role="button"][aria-label="Send 1 selected"]',
+				'span[data-icon="wds-ic-send-filled"]'
+			]);
+		}
 		// pollSend waits for WhatsApp's media/document preview, inserts the
 		// caption once the caption box mounts, waits a human pause after the
 		// send button appears, clicks it, and resolves when the preview closes.
@@ -949,9 +1070,14 @@ const agentScript = `
 			var maxTries = 60 + Math.ceil((sendDelay + typingMs * caption.length) / 500);
 			var timer = setInterval(function () {
 				tries++;
+				if (verify && !verify()) {
+					clearInterval(timer);
+					resolve({ sent: false, clicked: clicked, error: 'attachment cancelled: conversation, user interaction or deadline changed' });
+					return;
+				}
 				if (caption && !capDone && !capBusy) {
-					var capBox = first(['div[aria-label="Add a caption"]', '[data-testid="media-caption-input"]', 'div[role="textbox"][aria-label*="caption"]']);
-					if (capBox) {
+					var capBox = first(['[data-testid="caption-input"]', '#editable-message-text-modal', 'div[aria-label="Add a caption"]', '[data-testid="media-caption-input"]', 'div[role="textbox"][aria-label*="caption"]']);
+					if (capBox && (!verify || ((capBox.isContentEditable || capBox.getAttribute('contenteditable') === 'true') && capBox.getAttribute('aria-disabled') !== 'true'))) {
 						capBusy = true;
 						try {
 							capBox.focus();
@@ -960,12 +1086,14 @@ const agentScript = `
 								typeCaption(capBox, caption, function () { capBusy = false; capDone = true; });
 							} else {
 								document.execCommand('insertText', false, caption);
-								capBusy = false; capDone = true;
+								capBusy = false; capDone = !verify || boxText(capBox, true) === caption;
 							}
-						} catch (eCap) { capBusy = false; capDone = true; }
+						} catch (eCap) { capBusy = false; capDone = !verify; }
+						// Let the page commit caption state before a later poll can send.
+						return;
 					}
 				}
-				var btn = first([
+				var btn = verify ? attachmentSendButton() : attachmentSendButton() || first([
 					'[data-testid="send"]',
 					'div[role="button"][aria-label="Send"]',
 					'button[aria-label="Send"]',
@@ -976,7 +1104,15 @@ const agentScript = `
 				if (btn) {
 					if (!seenAt) { seenAt = Date.now(); }
 					// Do not send mid-typing, and let the preview settle first.
-					if (!capBusy && !clicked && Date.now() - seenAt >= sendDelay) {
+					if (!capBusy && !clicked && !btn.disabled && Date.now() - seenAt >= sendDelay) {
+						if (verify) {
+							var captionBox = isTG() ? first(['[data-testid="caption-input"]', '#editable-message-text-modal']) : first(['div[aria-label="Add a caption"]', '[data-testid="media-caption-input"]', 'div[role="textbox"][aria-label*="caption"]']);
+							var captionText = captionBox ? boxText(captionBox, true) : '';
+							// Empty contenteditable placeholders can contribute line breaks to innerText.
+							if (caption === '' && captionBox && !captionBox.textContent && /^[\r\n]*$/.test(captionText)) { captionText = ''; }
+							var control = btn.closest('button, [role="button"]') || btn;
+							if (!captionBox || !(captionBox.isContentEditable || captionBox.getAttribute('contenteditable') === 'true') || captionBox.getAttribute('aria-disabled') === 'true' || captionText !== caption || control.disabled || control.getAttribute('aria-disabled') === 'true' || !verify()) { return; }
+						}
 						var sels = ['[data-testid="send"]', 'div[role="button"][aria-label="Send"]', 'button[aria-label="Send"]', 'button[aria-label="Kirim"]', 'span[data-icon="wds-ic-send-filled"]', 'span[data-icon="send"]'];
 						for (var si = 0; si < sels.length; si++) { try { if (document.querySelector(sels[si])) { btnSel = sels[si]; break; } } catch (eSi) {} }
 						var el = btn.closest ? (btn.closest('[role="button"],button') || btn) : btn;
@@ -987,7 +1123,7 @@ const agentScript = `
 				// The media-preview marker alone is not proof of completion (it
 				// is usually absent from the DOM), so also require the media
 				// send button to be gone.
-				var panelGone = !first([
+				var panelGone = verify ? !attachmentSendButton() && !q('[data-testid="media-preview"], [data-testid="preview"]') : !attachmentSendButton() && !first([
 					'[data-testid="media-preview"]',
 					'[data-testid="preview"]',
 					'div[role="button"][aria-label="Send"]',
@@ -1026,28 +1162,36 @@ const agentScript = `
 			}
 			return origClick.apply(this, arguments);
 		};
-		try { window.showOpenFilePicker = function () { return Promise.resolve([{ getFile: function () { return Promise.resolve(file); } }]); }; } catch (eP) {}
+		try { window.showOpenFilePicker = function () { return Promise.resolve([{ getFile: function () { if (verify && !verify()) { return Promise.reject(new Error('attachment cancelled')); } injected = true; return Promise.resolve(file); } }]); }; } catch (eP) {}
 		return new Promise(function (resolve) {
 			var waited = 0, opened = false;
 			function tryItem() {
+				if (verify && !verify()) {
+					HTMLInputElement.prototype.click = origClick;
+					try { window.showOpenFilePicker = origPicker; } catch (eCancel) {}
+					resolve({ sent: false, error: 'attachment cancelled' });
+					return;
+				}
 				var item = menuItem(label);
 				// Human pause first, then open the menu only when the item is
 				// not already on screen (a second attach click would close it).
 				if (!item && !opened) {
 					opened = true;
-					try { ab.click(); } catch (eA) {}
-					setTimeout(tryItem, jit(itemMs));
+					try { if (isTG()) { fireClick(ab); } else { ab.click(); } } catch (eA) {}
+					setTimeout(tryItem, verify ? 100 : jit(itemMs));
 					return;
 				}
 				// Wait for the menu to mount before clicking: a click on a
 				// not-yet-rendered item silently falls through to the sticker
 				// input, which sends a document as a sticker.
-				if (!item && waited < 8) { waited++; setTimeout(tryItem, jit(itemMs)); return; }
+				if (!item && (verify ? verify() : waited < 8)) { waited++; setTimeout(tryItem, verify ? 100 : jit(itemMs)); return; }
 				var itemHit = item ? (item.getAttribute('aria-label') || item.textContent || '').trim().slice(0, 40) : '';
 				if (item) { try { fireClick(item); } catch (eI) {} }
-				setTimeout(function () {
+				function afterPick() {
+					if (verify && !injected && verify()) { setTimeout(afterPick, 100); return; }
 					try { HTMLInputElement.prototype.click = origClick; } catch (eR1) {}
 					try { window.showOpenFilePicker = origPicker; } catch (eR2) {}
+					if (verify && !injected) { resolve({ sent: false, error: 'file input did not accept the attachment' }); return; }
 					if (!injected) {
 						// The item may not have called input.click(); fall back to
 						// injecting into the input whose accept matches the kind.
@@ -1065,11 +1209,12 @@ const agentScript = `
 						}
 					}
 					pollSend(resolve, (wantDoc ? 'document' : 'media') + ':menu=' + itemHit + ' hits=' + hits.join(',') + ' injected=' + injected + ' waited=' + waited);
-				}, jit(itemMs));
+				}
+				setTimeout(afterPick, verify ? 100 : jit(itemMs));
 			}
 			setTimeout(tryItem, jit(openMs));
 		});
-	};
+	}
 
 	AGENT.export_chat = function (args) {
 		return AGENT.read_messages(args);

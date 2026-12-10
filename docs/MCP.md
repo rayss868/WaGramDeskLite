@@ -82,6 +82,7 @@ cat "$APPDATA/WaGramDeskLite/mcp.json"
 | `read_messages` | `limit` (integer, default 50) | Recent messages of the open conversation (`text`, `time`, `outgoing`) plus a `chat` object with the contact's `name`, `phone`, `is_saved`, `is_group` |
 | `conversation_summary` | `limit` (integer, default 50) | Reply-decision data for the open conversation: the `chat` object (with `phone`, `is_saved`, `is_group`), `total`, `incoming_count`, `outgoing_count`, `last_message`, `should_reply` (true when the last message is incoming), plus the full `messages` list |
 | `send_message` | `text` (string, required) | Sends `text` in the open conversation |
+| `send_attachment` | `recipient`, `filename`, `data` (base64); optional `caption`, `mime`, `as` | Submits one attachment in the exact open WhatsApp or Telegram conversation |
 | `export_chat` | `limit` (integer) | Same shape as `read_messages`, intended for export |
 
 `read_messages` and `export_chat` return an empty list when no conversation is
@@ -98,6 +99,61 @@ first, then `read_messages` or `send_message`. There is no server-initiated
 event stream: an agent detects incoming messages by polling `list_chats` (each
 row carries its `unread` count and last-message `preview`) and opening the ones
 that matter.
+
+## Sending an attachment
+
+`send_attachment` accepts one file as base64 bytes, not a path on the machine
+running WaGram. Open the intended conversation first and pass its exact name
+as `recipient`. The client must obtain approval for that recipient, the exact
+file and any caption before calling this write tool. It does not open a native
+approval dialog. `app_status.capabilities.send_attachment` indicates whether
+this build provides the tool.
+
+When `app_status.capabilities.conversation_context` is true, the page status
+includes `conversation_context` with `version`, `open`, `name`, `phone` and
+`context_id`. This reads the mounted header and composer without opening a
+contact drawer or reading messages. A missing conversation reports `open:false`.
+The context token is specific to this page and mounted conversation; it is not
+a permanent chat identifier. Removing the mounted header or its ancestors,
+changing its title (including away and back), page reload, or a changed URL at
+the next snapshot invalidates it. It does not identify contacts across mounts.
+An attachment dialog can temporarily disable the mounted conversation editor.
+Approval snapshots report `open:false` while that editor is disabled or an
+attachment preview is open. An upload already in progress retains its bound
+context; `send_attachment` requires an editable composer before starting.
+
+Clients can record this context before approval, require the same exact name
+and context afterward, and pass `context_id` to `send_attachment`. A stale token
+is rejected before file injection, and the context remains checked during the
+upload. Unknown group classification or sidebar selection flags are not turned
+into false values or treated as positive recipient evidence.
+
+```json
+{
+  "recipient": "Example Recipient",
+  "filename": "example.txt",
+  "data": "RXhhbXBsZQ==",
+  "caption": "Optional caption",
+  "as": "document"
+}
+```
+
+Files must contain 1 byte to 25 MiB of data. Captions are optional and limited
+to 1,024 characters. `as` defaults to `document`, preserving the file as an
+attachment. `media` supports JPEG, PNG and MP4; send other formats as documents.
+An omitted `mime` is inferred from the filename. Stickers, albums and remote
+URL fetching are not part of this tool.
+
+The operation refuses an existing draft or attachment preview, checks the
+recipient throughout the upload flow and stops on user interaction or an
+expired request. It only clicks the attachment preview's send control after
+the caption matches. A cancelled operation may leave its preview open for the
+user to inspect or dismiss.
+
+The returned `status` is `submitted`, `not_submitted` or `unknown`.
+`submitted` means the UI accepted the preview submission, not that the server
+delivered the message. An error or `unknown` outcome must be checked in the
+chat before considering another attempt; there is no automatic send retry.
 
 ## Incoming-message webhooks
 
