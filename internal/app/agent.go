@@ -1032,6 +1032,13 @@ const agentScript = `
 				setTimeout(step, typingMs + Math.floor(Math.random() * Math.ceil(typingMs * 0.5)));
 			})();
 		}
+		function attachmentSendButton() {
+			return isTG() ? q('[data-testid="attachment-send"]') : first([
+				'button[aria-label="Send 1 selected"]',
+				'[role="button"][aria-label="Send 1 selected"]',
+				'span[data-icon="wds-ic-send-filled"]'
+			]);
+		}
 		// pollSend waits for WhatsApp's media/document preview, inserts the
 		// caption once the caption box mounts, waits a human pause after the
 		// send button appears, clicks it, and resolves when the preview closes.
@@ -1066,7 +1073,7 @@ const agentScript = `
 						} catch (eCap) { capBusy = false; capDone = !verify; }
 					}
 				}
-				var btn = verify ? (isTG() ? q('[data-testid="attachment-send"]') : q('span[data-icon="wds-ic-send-filled"]')) : first([
+				var btn = verify ? attachmentSendButton() : attachmentSendButton() || first([
 					'[data-testid="send"]',
 					'div[role="button"][aria-label="Send"]',
 					'button[aria-label="Send"]',
@@ -1094,7 +1101,7 @@ const agentScript = `
 				// The media-preview marker alone is not proof of completion (it
 				// is usually absent from the DOM), so also require the media
 				// send button to be gone.
-				var panelGone = verify && isTG() ? !q('[data-testid="attachment-send"]') : !first([
+				var panelGone = verify ? !attachmentSendButton() && !q('[data-testid="media-preview"], [data-testid="preview"]') : !attachmentSendButton() && !first([
 					'[data-testid="media-preview"]',
 					'[data-testid="preview"]',
 					'div[role="button"][aria-label="Send"]',
