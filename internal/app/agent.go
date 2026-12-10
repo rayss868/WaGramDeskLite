@@ -382,7 +382,7 @@ const agentScript = `
 				var idNode = r.querySelector('[data-id]');
 				if (idNode) { idAttr = idNode.getAttribute('data-id'); }
 			}
-			var av = r.querySelector('img');
+			var av = r.querySelector(isTG() ? '.avatar-wrapper .Avatar img' : 'img');
 			var name = stripUnread(txt(nameEl));
 			out.push({
 				name: name,
