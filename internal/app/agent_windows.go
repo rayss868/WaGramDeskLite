@@ -1087,6 +1087,8 @@ const agentScript = `
 						if (verify) {
 							var captionBox = isTG() ? q('[data-testid="caption-input"]') : first(['div[aria-label="Add a caption"]', '[data-testid="media-caption-input"]', 'div[role="textbox"][aria-label*="caption"]']);
 							var captionText = captionBox ? boxText(captionBox, true) : '';
+							// Empty contenteditable placeholders can contribute line breaks to innerText.
+							if (caption === '' && captionBox && !captionBox.textContent && /^[\r\n]*$/.test(captionText)) { captionText = ''; }
 							var control = btn.closest('button, [role="button"]') || btn;
 							if (!captionBox || !(captionBox.isContentEditable || captionBox.getAttribute('contenteditable') === 'true') || captionBox.getAttribute('aria-disabled') === 'true' || captionText !== caption || control.disabled || control.getAttribute('aria-disabled') === 'true' || !verify()) { return; }
 						}
