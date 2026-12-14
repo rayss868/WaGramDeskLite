@@ -15,7 +15,7 @@ import (
 type chatMessage struct {
 	Text     string `json:"text"`
 	Time     string `json:"time"`
-	Outgoing bool   `json:"outgoing"`
+	Outgoing *bool  `json:"outgoing"`
 }
 
 // writeExport renders the messages the page scraped into the exports folder and
@@ -46,7 +46,13 @@ func writeExport(format string, data []byte) (string, error) {
 	var body []byte
 	switch ext {
 	case "json":
-		b, err := json.MarshalIndent(msgs, "", "  ")
+		var raw struct {
+			Messages json.RawMessage `json:"messages"`
+		}
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return "", err
+		}
+		b, err := json.MarshalIndent(raw.Messages, "", "  ")
 		if err != nil {
 			return "", err
 		}
@@ -55,22 +61,29 @@ func writeExport(format string, data []byte) (string, error) {
 		var b strings.Builder
 		b.WriteString("<!doctype html><meta charset=\"utf-8\"><title>Chat export</title>\n")
 		b.WriteString("<style>body{font-family:sans-serif;max-width:720px;margin:2rem auto}" +
-			"div{margin:.3rem 0;padding:.4rem .6rem;border-radius:.5rem;background:#f0f0f0}" +
+			"div{margin:.3rem 0;padding:.4rem .6rem;border-radius:.5rem;background:#f0f0f0;white-space:pre-wrap}" +
 			"div.out{background:#d9fdd3;text-align:right}small{opacity:.6}</style>\n")
 		for _, m := range msgs {
 			cls := ""
-			if m.Outgoing {
+			label := m.Time
+			if m.Outgoing == nil {
+				label = "direction unknown " + label
+			}
+			if m.Outgoing != nil && *m.Outgoing {
 				cls = " class=\"out\""
 			}
 			b.WriteString("<div" + cls + ">" + html.EscapeString(m.Text) +
-				"<br><small>" + html.EscapeString(m.Time) + "</small></div>\n")
+				"<br><small>" + html.EscapeString(label) + "</small></div>\n")
 		}
 		body = []byte(b.String())
 	default:
 		var b strings.Builder
 		for _, m := range msgs {
-			who := "them"
-			if m.Outgoing {
+			who := "unknown"
+			if m.Outgoing != nil && !*m.Outgoing {
+				who = "them"
+			}
+			if m.Outgoing != nil && *m.Outgoing {
 				who = "me"
 			}
 			b.WriteString("[" + m.Time + "] " + who + ": " + m.Text + "\n")
