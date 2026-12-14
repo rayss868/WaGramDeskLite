@@ -96,8 +96,8 @@ const agentScript = `
 
 	function q(sel) { try { return document.querySelector(sel); } catch (e) { return null; } }
 	function qa(sel) { try { return Array.prototype.slice.call(document.querySelectorAll(sel)); } catch (e) { return []; } }
-	function first(sels) {
-		for (var i = 0; i < sels.length; i++) { var el = q(sels[i]); if (el) { return el; } }
+	function first(sels, scope) {
+		for (var i = 0; i < sels.length; i++) { var el = scope ? scope.querySelector(sels[i]) : q(sels[i]); if (el) { return el; } }
 		return null;
 	}
 	function all(sels) {
@@ -170,8 +170,8 @@ const agentScript = `
 		]);
 	}
 
-	function setComposer(text) {
-		var box = composer();
+	function setComposer(text, box) {
+		box = box || composer();
 		if (!box) { throw new Error('composer not found'); }
 		box.focus();
 		var sel = window.getSelection();
@@ -194,7 +194,7 @@ const agentScript = `
 		return true;
 	}
 
-	function sendButton() {
+	function sendButton(scope) {
 		return first([
 			'[data-testid="send"]',
 			'button[aria-label="Send"]',
@@ -203,19 +203,19 @@ const agentScript = `
 			'button[aria-label="Kirim pesan"]',
 			'span[data-icon="send"]',
 			'button.send'
-		]);
+		], scope);
 	}
 
 	// WhatsApp's send button reacts to the full pointer sequence rather than a
 	// bare click(), the same way its chat rows do. When no button is in the DOM
 	// yet, fall back to a complete Enter press on the composer.
-	function clickSend() {
-		var btn = sendButton();
+	function clickSend(box, scope) {
+		var btn = sendButton(scope);
 		if (btn) {
 			fireClick(btn.closest('button') || btn);
 			return true;
 		}
-		var box = composer();
+		box = box || composer();
 		if (box) {
 			var opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
 			try { box.dispatchEvent(new KeyboardEvent('keydown', opts)); } catch (e) {}
@@ -290,6 +290,12 @@ const agentScript = `
 		var v = box.value !== undefined ? box.value : (box.innerText || box.textContent || '');
 		return exact ? (v || '') : (v || '').trim();
 	}
+	function composerEmpty(box) {
+		if (box.value !== undefined) { return box.value === ''; }
+		return !box.textContent && /^(?:\r?\n)?$/.test(boxText(box, true)) &&
+			!box.querySelector('img, video, audio, canvas, [contenteditable="false"], br + br, p + p, p + div, div + p, div + div');
+	}
+
 
 	var contextNonce = '', contextSequence = 0, contextRoot = null, contextHeader = null, contextHref = '', contextName = '', contextObserver = null;
 	function conversationElements() {
@@ -405,7 +411,7 @@ const agentScript = `
 				var idNode = r.querySelector('[data-id]');
 				if (idNode) { idAttr = idNode.getAttribute('data-id'); }
 			}
-			var av = r.querySelector('img');
+			var av = r.querySelector(isTG() ? '.avatar-wrapper .Avatar img' : 'img');
 			var name = chatName(r);
 			out.push({
 				name: name,
@@ -796,6 +802,42 @@ const agentScript = `
 	// Give React a tick to register the typed text (and enable the send
 	// button) before clicking, then confirm the composer emptied, which is
 	// the real signal that the message left.
+	AGENT.send_bound_message = function (args) {
+		if (mediaBusy) { return { status: 'not_submitted', error: 'another write is in progress' }; }
+		var elements = conversationElements(), context = conversationContext();
+		var input = elements.input, root = elements.root, header = elements.header;
+		if (!context.open || !args || !args.recipient || !args.context_id || context.context_id !== args.context_id || context.name.toLowerCase() !== args.recipient.trim().toLowerCase()) {
+			return { status: 'not_submitted', error: 'exact approved conversation could not be verified' };
+		}
+		var controls = input.closest('footer, .middle-column-footer');
+		if (!controls || !root.contains(controls)) { return { status: 'not_submitted', error: 'message controls could not be verified' }; }
+		if (!args.text || !composerEmpty(input)) { return { status: 'not_submitted', error: 'text is required and the existing draft must be empty' }; }
+		var cancelled = false, clicked = false;
+		function cancel(e) { if (e.isTrusted) { cancelled = true; } }
+		var events = ['pointerdown', 'keydown', 'paste', 'drop', 'change'];
+		function verify() {
+			return !cancelled && args.deadline && Date.now() < args.deadline && root.isConnected && header.isConnected && input.isConnected && controls.isConnected && input.closest('footer, .middle-column-footer') === controls && conversationElements().input === input && conversationContext().context_id === context.context_id;
+		}
+		function finish(error) {
+			mediaBusy = false;
+			for (var i = 0; i < events.length; i++) { document.removeEventListener(events[i], cancel, true); }
+			return { status: clicked ? (error ? 'unknown' : 'submitted') : 'not_submitted', error: error || '' };
+		}
+		if (!verify()) { return { status: 'not_submitted', error: 'text request expired or conversation changed' }; }
+		mediaBusy = true;
+		for (var i = 0; i < events.length; i++) { document.addEventListener(events[i], cancel, true); }
+		try { setComposer(args.text, input); } catch (e) { return finish('text could not be inserted'); }
+		return new Promise(function (resolve) {
+			setTimeout(function () {
+				if (!verify() || boxText(input, true) !== args.text) { resolve(finish('text or conversation changed before submission')); return; }
+				try { clicked = clickSend(input, controls); } catch (e) { clicked = true; resolve(finish('text outcome unknown; inspect the chat before another attempt')); return; }
+				setTimeout(function () {
+					resolve(finish(clicked && verify() && composerEmpty(input) ? '' : 'text submission was not confirmed'));
+				}, 150);
+			}, 150);
+		});
+	};
+
 	AGENT.send_message = function (args) {
 		if (!args || !args.text) { throw new Error('text required'); }
 		setComposer(args.text);
@@ -1013,7 +1055,7 @@ const agentScript = `
 		}
 		if (!context.open || (args.context_id && args.context_id !== context.context_id)) { return { status: 'not_submitted', error: 'conversation context changed after approval' }; }
 		if (!input.isContentEditable && input.getAttribute('contenteditable') !== 'true') { return { status: 'not_submitted', error: 'conversation composer is not editable' }; }
-		if (boxText(input) || attachmentPreview()) {
+		if (!composerEmpty(input) || attachmentPreview()) {
 			return { status: 'not_submitted', error: 'finish the existing draft or attachment first' };
 		}
 		if (!args.deadline || !isFinite(args.deadline) || Date.now() >= args.deadline) {
